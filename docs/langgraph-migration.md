@@ -79,14 +79,76 @@ a single call of `query_report`. One node is not a graph, and making it one
 would add a layer that explains nothing, so `pipeline.answer_question` is a
 plain function.
 
-**Durable checkpointing is not done.** `app/agents/checkpointing.py` wires up
-`MemorySaver`, which makes resume work within one server process and is what
-the tests exercise. It does not survive a restart. Postgres checkpointing
-needs `langgraph-checkpoint-postgres`, which needs `psycopg`, while this
-project reaches Postgres through `asyncpg` — a second driver and a second pool
-is a change to make deliberately, against a live database. The code path is
-there and is preferred when the package is importable; it is **untested here**
-and labelled as such rather than claimed.
+**Durable checkpointing** is in `app/agents/checkpointing.py`:
+`AsyncPostgresSaver` over a `psycopg` pool opened in the app's lifespan and
+closed at shutdown, with `setup()` creating the tables. It falls back to
+`MemorySaver` and then to no checkpointer, because losing the ability to
+resume is not a reason to refuse to analyse a report.
+
+It costs a second driver. The app reaches Postgres through SQLAlchemy +
+`asyncpg`; langgraph's saver is written against `psycopg`. Two drivers and two
+pools against one database is a real cost, paid deliberately: reimplementing
+langgraph's checkpoint schema over asyncpg to avoid it would be a much larger
+thing to get wrong.
+
+### A checkpointer does not resume anything
+
+This is the part worth knowing, and the first version got it wrong while
+passing every other test.
+
+`ainvoke(input, config)` starts a **new** run on the thread. Only
+`ainvoke(None, config)` continues the saved one. With a checkpointer attached
+and no resume branch, the pipeline wrote checkpoints faithfully, read them
+back, and then re-ran the analyzer anyway — paying the pipeline's most
+expensive LLM call twice while appearing to have durable resume.
+
+`run_report_pipeline` now asks `aget_state` whether the report's thread has
+nodes still pending and passes `None` when it does. Verified by crashing the
+diagnosis node and re-invoking:
+
+```
+run 1  nodes=[ReportAnalyzerAgent, DiagnosisAgent]   raised=RuntimeError
+       pending nodes on thread: ('DiagnosisAgent',)
+run 2  nodes=[DiagnosisAgent, InsightsAgent]         raised=None
+       summary from run 1 kept: 'analysed'
+```
+
+The analyzer does not re-run and its output survives the crash.
+`snapshot.next` is empty for a finished thread as well as an unused one, so
+re-analysing a completed report still starts fresh rather than returning its
+old result.
+
+### Three bugs in the first, untested draft
+
+Recorded because they are what "untested but written" is worth, and the
+labelling was the right call:
+
+1. It used the **sync** `PostgresSaver`. The graph runs under `ainvoke`, so
+   the saver must be the async one.
+2. `from_conn_string` returns an **async context manager**, not a saver, so
+   the returned object would have failed on first use.
+3. Nothing called `setup()`, so the checkpoint tables would never have
+   existed.
+
+### What is still not verified, and why
+
+The Postgres path has **not** been exercised against a live database here.
+Two things got in the way, and both are environmental rather than code:
+
+- **Windows.** psycopg's async mode cannot use the default
+  `ProactorEventLoop`. `_try_postgres` now detects this and logs one clear
+  sentence instead of a ten-second pool timeout behind sixteen identical
+  driver errors. Linux — CI and deployment — is unaffected.
+- **Credentials.** The configured `DATABASE_URL` points at a local Postgres
+  that rejects it (`password authentication failed for user "postgres"`).
+
+So what is verified is the resume contract (against `MemorySaver`, which
+exercises the same graph and the same branch), the URL conversion, and the
+fallback chain — the last of which degraded correctly under both real
+failures above. What remains unverified is specifically whether psycopg
+persists and reloads those checkpoints across a process restart. Running the
+app once on Linux, or against a reachable database with a selector loop, would
+settle it; `checkpointer_kind()` reports `postgres` when it is live.
 
 ## One behaviour did change, on purpose
 

@@ -319,3 +319,120 @@ class TestRoutingInIsolation:
         assert G._route_risk({}) == END
         assert G._route_risk({"risk_level": "High",
                               "completed": [G.EMERGENCY]}) == END
+
+
+class TestResume:
+    """
+    A checkpointer alone does not resume anything.
+
+    `ainvoke(input)` starts a new run on the thread; only `ainvoke(None)`
+    continues the saved one. Written without that distinction, the pipeline
+    wrote checkpoints faithfully, read them back, and then re-ran the analyzer
+    anyway - paying the most expensive LLM call of the pipeline twice while
+    appearing to have durable resume. These tests exist because that version
+    passed every other test in this file.
+    """
+
+    @staticmethod
+    def _agents(order, crash_on=None):
+        agents = _fakes(order)
+
+        class Boom(FakeAgent):
+            async def run(self, state):
+                self._order.append(self.name)
+                raise RuntimeError(f"{self.name} crashed")
+
+        if crash_on:
+            agents[crash_on] = Boom(crash_on, order, {})
+        return agents
+
+    async def _invoke(self, saver, thread, crash_on=None, resume=True):
+        from app.agents.pipeline import _has_unfinished_run
+
+        order = []
+        compiled = G.build_graph(checkpointer=saver)
+        config = {"configurable": {"db": None, "thread_id": thread}}
+        payload = None
+        if not (resume and await _has_unfinished_run(compiled, config)):
+            payload = {"report_id": "r", "report_text": "text", "completed": []}
+        with patch.dict(G._AGENTS, self._agents(order, crash_on), clear=True), \
+             patch("app.agents.graph.observe_agent", _no_observe), \
+             patch("app.agents.llm_orchestrator.plan_workflow",
+                   new=AsyncMock(return_value=PLANS["default"])):
+            try:
+                state = dict(await compiled.ainvoke(payload, config=config))
+            except RuntimeError:
+                return order, None
+        return order, state
+
+    async def test_a_crashed_run_resumes_without_repeating_earlier_nodes(self):
+        from langgraph.checkpoint.memory import MemorySaver
+
+        saver, thread = MemorySaver(), "report:resume-1"
+        first, _ = await self._invoke(saver, thread, crash_on=G.DIAGNOSIS)
+        assert first == [G.ANALYZER, G.DIAGNOSIS]
+
+        second, state = await self._invoke(saver, thread)
+        assert G.ANALYZER not in second, "the expensive node was re-run"
+        assert second == [G.DIAGNOSIS, G.INSIGHTS]
+        # The first run's output survived the crash.
+        assert state["summary"] == "s"
+        assert state["final_insight"] == "insight"
+
+    async def test_a_finished_run_does_not_block_re_analysis(self):
+        # snapshot.next is empty for a completed thread as well as an unused
+        # one, so analysing the same report again starts fresh rather than
+        # returning the old result.
+        from langgraph.checkpoint.memory import MemorySaver
+
+        saver, thread = MemorySaver(), "report:resume-2"
+        first, state = await self._invoke(saver, thread)
+        assert first == [G.ANALYZER, G.DIAGNOSIS, G.INSIGHTS]
+        assert state is not None
+
+        second, _ = await self._invoke(saver, thread)
+        assert second == [G.ANALYZER, G.DIAGNOSIS, G.INSIGHTS]
+
+    async def test_without_a_checkpointer_it_starts_fresh_rather_than_failing(self):
+        from app.agents.pipeline import _has_unfinished_run
+
+        compiled = G.build_graph()          # no checkpointer at all
+        config = {"configurable": {"db": None, "thread_id": "report:none"}}
+        # aget_state raises without a checkpointer; losing resume must not
+        # stop a report being analysed.
+        assert await _has_unfinished_run(compiled, config) is False
+
+    async def test_threads_do_not_bleed_between_reports(self):
+        from langgraph.checkpoint.memory import MemorySaver
+
+        saver = MemorySaver()
+        await self._invoke(saver, "report:aaa", crash_on=G.DIAGNOSIS)
+        # A different report must not inherit the first one's half-run state.
+        order, _ = await self._invoke(saver, "report:bbb")
+        assert order == [G.ANALYZER, G.DIAGNOSIS, G.INSIGHTS]
+
+
+class TestCheckpointerSelection:
+
+    def test_the_sqlalchemy_url_is_converted_for_psycopg(self):
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url("postgresql+asyncpg://u:p@h:5432/db") == (
+            "postgresql://u:p@h:5432/db")
+        assert psycopg_url("postgres+asyncpg://u:p@h/db") == (
+            "postgresql://u:p@h/db")
+        assert psycopg_url("postgresql://u:p@h/db") == "postgresql://u:p@h/db"
+
+    def test_query_parameters_survive(self):
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url("postgresql+asyncpg://u@h/db?sslmode=require") == (
+            "postgresql://u@h/db?sslmode=require")
+
+    def test_a_plus_in_the_password_is_not_treated_as_a_driver(self):
+        # Only the scheme carries the +driver suffix. Stripping '+' anywhere
+        # would corrupt a password.
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url("postgresql+asyncpg://u:a+b@h/db") == (
+            "postgresql://u:a+b@h/db")

@@ -20,10 +20,17 @@ logger = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
 def _compiled():
-    from app.agents.checkpointing import build_checkpointer
+    """The compiled graph, built once.
+
+    The checkpointer comes from `current_checkpointer()`, which the app's
+    lifespan has already set up. Caching the compile means the checkpointer is
+    fixed for the process - which is correct, and also why startup has to run
+    before the first request rather than after it.
+    """
+    from app.agents.checkpointing import current_checkpointer
     from app.agents.graph import build_graph
 
-    return build_graph(checkpointer=build_checkpointer())
+    return build_graph(checkpointer=current_checkpointer())
 
 
 async def run_report_pipeline(
@@ -40,6 +47,7 @@ async def run_report_pipeline(
     therefore already safe to serialise into an HTTP response - the old
     orchestrator had to strip `db` out of it first.
     """
+    compiled = _compiled()
     config = {
         "configurable": {
             "db": db,
@@ -48,16 +56,43 @@ async def run_report_pipeline(
             "thread_id": f"report:{report_id}",
         }
     }
-    state = await _compiled().ainvoke(
-        {
-            "report_id": report_id,
-            "report_text": report_text,
-            "user_id": user_id,
-            "completed": [],
-        },
-        config=config,
-    )
+    fresh = {
+        "report_id": report_id,
+        "report_text": report_text,
+        "user_id": user_id,
+        "completed": [],
+    }
+
+    # A checkpointer on its own does NOT resume anything. `ainvoke(input)`
+    # starts a new run on the thread; only `ainvoke(None)` continues the saved
+    # one. Without this branch the checkpoints would be written faithfully,
+    # read back, and then ignored - the analyzer would re-run and the most
+    # expensive LLM call of the pipeline would be paid twice.
+    payload = fresh
+    if await _has_unfinished_run(compiled, config):
+        logger.info("Resuming the interrupted run for report %s", report_id)
+        payload = None
+
+    state = await compiled.ainvoke(payload, config=config)
     return dict(state)
+
+
+async def _has_unfinished_run(compiled, config) -> bool:
+    """True when this report's thread has nodes still to run.
+
+    `snapshot.next` is empty both for a thread that has never run and for one
+    that finished, so a completed report still gets a fresh run when it is
+    analysed again - re-analysis is not blocked by its own history.
+    """
+    try:
+        snapshot = await compiled.aget_state(config)
+    except Exception as exc:
+        # No checkpointer compiled in, or the store is unreachable. Starting
+        # fresh is always safe; refusing to analyse the report is not.
+        logger.debug("No resumable state for %s (%s)",
+                     config["configurable"].get("thread_id"), exc)
+        return False
+    return bool(snapshot and snapshot.next)
 
 
 async def answer_question(report_id: str, question: str) -> Dict[str, Any]:
