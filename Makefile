@@ -1,6 +1,6 @@
 PY ?= python
 
-.PHONY: help corpus testsets eval eval-retrieval eval-full check-llm compare gate test clean-eval
+.PHONY: help corpus testsets eval eval-retrieval eval-full check-llm compare gate mcp mcp-inspector test clean-eval
 
 help:
 	@echo "corpus          generate the synthetic report corpus (eval/data, gitignored)"
@@ -10,6 +10,8 @@ help:
 	@echo "check-llm       one test call to the configured LLM, then exit"
 	@echo "compare         significance-test the retrieval paths in RESULTS=<file>"
 	@echo "gate            check RESULTS=<file> against the CI floors in eval/gate.toml"
+	@echo "mcp             run the MCP server on stdio (needs CAREAI_API_TOKEN)"
+	@echo "mcp-inspector   open MCP Inspector against the server"
 	@echo "test            backend test suite"
 
 corpus:
@@ -40,6 +42,14 @@ compare:
 # What CI blocks a pull request on. Deterministic, so no API key needed.
 gate:
 	$(PY) eval/check_gate.py $(RESULTS)
+
+# Launched by an MCP client, not run as a service. Useful by hand only to see
+# that it starts; it waits on stdin for protocol traffic.
+mcp:
+	cd backend && $(PY) -m app.mcp
+
+mcp-inspector:
+	cd backend && npx @modelcontextprotocol/inspector $(PY) -m app.mcp
 
 test:
 	cd backend && $(PY) -m pytest -q

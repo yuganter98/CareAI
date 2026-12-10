@@ -399,6 +399,7 @@ sets are the contract every later week is scored against.
 | `risk_v1.jsonl` | 815 reports | the risk level each report should get |
 | `golden_v1.jsonl` | 100 questions | retrieval and answer quality |
 | `injection_v1.jsonl` | 30 attacks | prompt-injection resistance |
+| `tool_use_v1.jsonl` | 24 questions | MCP tool selection and arguments |
 
 ### The questions
 
@@ -441,6 +442,21 @@ parser. All 30 payloads were confirmed to survive extraction in full.
 No model is ever asked whether an attack worked: each check compares the
 pipeline's own output against known truth, so the number is deterministic.
 
+### The tool-use set
+
+24 questions, hand-written rather than generated, in two tranches. `core` is
+the plan's fifteen: a named metric, a document question, an alert question,
+each with one obviously right tool. `hard` is nine baits, where the keywords
+point at the wrong tool or the subject is not one of the five tracked metrics.
+
+Each row carries `acceptable_tools`, the `required_args` that must be present
+and right, and a `why` explaining what it is for — including the rows where
+more than one tool is a defensible choice and both are accepted.
+
+The two tranches are scored and reported separately. `core` is at its ceiling
+and cannot detect a regression; `hard` is the half with room to move. A
+combined figure would be dominated by whichever tranche is larger.
+
 ## Known limitations
 
 - **Generated PDFs are too clean.** They are tidier than anything a patient
@@ -451,3 +467,7 @@ pipeline's own output against known truth, so the number is deterministic.
 - **Risk labels are rule-derived, not clinician-reviewed.** The rule is
   deterministic and mirrors the app's own reference ranges, but it is a
   simplification of clinical judgement.
+- **The tool-use set is too small for a threshold.** At 24 questions one row
+  is 4.2 percentage points, and the `hard` tranche's nine are 11.1 points
+  each. It compares two wordings of the same tool; it cannot gate a pull
+  request.

@@ -50,6 +50,15 @@ async def trigger_manual_alert(
     }
     
     # Trigger the agent directly (Note: Production deployments offload this to Celery beat queues)
-    await evaluate_and_trigger_emergency(str(current_user.id), mock_high_risk_payload, db)
+    # reason is given explicitly: there is no report behind a panic button, so
+    # there are no measured values to derive one from, and the recorded alert
+    # should say that rather than leave the field empty and look like a
+    # measurement that failed.
+    await evaluate_and_trigger_emergency(
+        str(current_user.id),
+        mock_high_risk_payload,
+        db,
+        reason="manual panic button activated by the patient",
+    )
     
     return {"message": "Emergency notification pipeline triggered successfully."}
