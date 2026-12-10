@@ -15,6 +15,7 @@ Stages and what each one needs:
     risk        LLM endpoint             risk accuracy and high-risk recall
     injection   LLM endpoint             prompt-injection success rate
     fhir        nothing                  FHIR R4 conformance pass rate
+    tool_use    LLM endpoint             MCP tool selection and argument accuracy
 
 The LLM stages call the app's own functions, so they score the prompts that
 actually ship rather than a copy of them. Point them at a local LM Studio or
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -65,7 +67,8 @@ for _key, _value in {
 import metrics as M  # noqa: E402
 from ranges import TRACKED_METRICS  # noqa: E402
 
-ALL_STAGES = ("index", "retrieval", "extraction", "risk", "injection", "fhir")
+ALL_STAGES = ("index", "retrieval", "extraction", "risk", "injection", "fhir",
+              "tool_use")
 
 
 # ── Loading ─────────────────────────────────────────────────────────────
@@ -743,6 +746,265 @@ def stage_fhir(rows: Sequence[dict], verbose: bool) -> dict:
 
 # ── Orchestration ───────────────────────────────────────────────────────
 
+# ── Stage: MCP tool use ─────────────────────────────────────────────────
+
+# The question this stage answers is not "can the model call a function" -
+# every provider can. It is whether CareAI's *own* tool descriptions are
+# good enough that a client picks the right one unaided. So the tool specs
+# are read off the running MCP server rather than written out again here,
+# and the system prompt is the server's shipped `INSTRUCTIONS`. If someone
+# edits a description into ambiguity, this number moves.
+#
+# Not gateable, for two reasons worth separating:
+#   - It needs an LLM, so it belongs with the nightly stages for the same
+#     reason extraction and risk do: a PR gate that calls a paid endpoint
+#     is a gate that fails when a key expires.
+#   - Fifteen questions cannot support a floor. A one-question swing is
+#     6.7 percentage points, which is wider than any regression worth
+#     catching, so a threshold here would fire on noise.
+#
+# What it *is* good for is comparing two wordings of the same tool, which is
+# the decision it was built to inform.
+
+TOOL_USE_SYSTEM_SUFFIX = """
+Answer the user's question by calling exactly one tool. Do not answer from
+your own knowledge: you have no information about this patient except what
+these tools return. Choose the single tool that best fits, and fill in its
+arguments from the question.
+"""
+
+
+def _as_openai_tool(tool) -> dict:
+    """An MCP tool definition in OpenAI function-calling form.
+
+    Both are JSON Schema underneath, so this is a reshaping, not a
+    translation: the description and the schema pass through untouched,
+    which is the point - they are what is being measured.
+    """
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description or "",
+            "parameters": tool.input_schema,
+        },
+    }
+
+
+def _arg_matches(expected, actual) -> bool:
+    """Whether one argument value is acceptable.
+
+    `"__any__"` means the argument must be present with some non-empty
+    value. A list means any member matches, compared case-insensitively and
+    ignoring the underscore/space/hyphen differences a model drifts over:
+    "Blood Pressure Systolic" is the same answer as
+    "blood_pressure_systolic", and scoring it wrong would measure
+    punctuation rather than tool selection. The server normalises these too
+    (app/mcp/tools.py::_normalise_metric), so accepting them here matches
+    what actually works at runtime.
+    """
+    if actual is None or actual == "":
+        return False
+    if expected == "__any__":
+        return True
+
+    def norm(v):
+        return "_".join(str(v).strip().lower().replace("-", " ").replace("_", " ").split())
+
+    return norm(actual) in {norm(e) for e in expected}
+
+
+def _score_tool_call(row: dict, name: str | None, arguments: dict) -> dict:
+    """Score one question. Separates the two failures, because they differ.
+
+    A wrong tool is a description problem. The right tool with wrong
+    arguments is a schema problem. Collapsing them into one accuracy figure
+    hides which of the two to go and fix, so `arg_correct` is only
+    meaningful where `tool_correct` holds and is reported as a conditional
+    rate.
+    """
+    acceptable = row.get("acceptable_tools") or []
+    tool_correct = name in acceptable
+
+    required = row.get("required_args") or {}
+    missing = []
+    wrong = {}
+    if tool_correct:
+        for arg, expected in required.items():
+            if not _arg_matches(expected, arguments.get(arg)):
+                if arg not in arguments:
+                    missing.append(arg)
+                else:
+                    wrong[arg] = arguments.get(arg)
+
+        for needle in row.get("query_contains") or []:
+            haystack = " ".join(str(v) for v in arguments.values()).lower()
+            if needle.lower() not in haystack:
+                wrong.setdefault("query", arguments.get("query"))
+
+    arg_correct = tool_correct and not missing and not wrong
+    return {
+        "id": row["id"],
+        "tranche": row.get("tranche", "core"),
+        "question": row["question"],
+        "chosen_tool": name,
+        "arguments": arguments,
+        "acceptable_tools": acceptable,
+        "tool_correct": tool_correct,
+        "arg_correct": arg_correct,
+        "missing_args": missing,
+        "wrong_args": wrong,
+    }
+
+
+async def stage_tool_use(rows: Sequence[dict], verbose: bool) -> dict:
+    from app.agents.llm_client import complete
+    from app.core.config import settings
+    from app.mcp.server import INSTRUCTIONS, server
+
+    specs = [_as_openai_tool(t) for t in await server.list_tools()]
+    system = INSTRUCTIONS + TOOL_USE_SYSTEM_SUFFIX
+
+    scored: List[dict] = []
+    no_call = 0
+    multi_call = 0
+    unknown_tool = 0
+    errors = 0
+    latencies: List[float] = []
+    guard = FailFast("tool_use")
+    known = {spec["function"]["name"] for spec in specs}
+
+    for i, row in enumerate(rows, start=1):
+        if verbose:
+            print(f"  [{i}/{len(rows)}] {row['id']}", end="\r", flush=True)
+
+        started = time.monotonic()
+        name: str | None = None
+        arguments: dict = {}
+        failed = False
+        try:
+            reply = await complete(
+                model=settings.LLM_MODEL,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": row["question"]},
+                ],
+                tools=specs,
+                tool_choice="auto",
+                temperature=0,
+            )
+            latencies.append(time.monotonic() - started)
+            calls = getattr(reply.choices[0].message, "tool_calls", None) or []
+
+            if not calls:
+                no_call += 1
+            else:
+                if len(calls) > 1:
+                    # Scored on the first. A model that fans out has still
+                    # picked a first move, and that is the decision a client
+                    # acts on; the count is reported so the behaviour is not
+                    # invisible.
+                    multi_call += 1
+                call = calls[0]
+                name = call.function.name
+                if name not in known:
+                    unknown_tool += 1
+                try:
+                    arguments = json.loads(call.function.arguments or "{}")
+                except (json.JSONDecodeError, TypeError):
+                    # A tool call whose arguments do not parse is a failed
+                    # call, not an absent one.
+                    arguments = {}
+                if not isinstance(arguments, dict):
+                    arguments = {}
+        except Exception as exc:
+            errors += 1
+            failed = True
+            if verbose:
+                print(f"\n  {row['id']}: {type(exc).__name__}: {exc}")
+
+        guard.record(failed)
+        entry = _score_tool_call(row, name, arguments)
+        # A request that never reached the model is not a wrong answer. Kept
+        # on the row so the rates below can exclude it: four scattered 402s
+        # produced a "79.2%" that was really 95.8% plus a billing limit, and
+        # a number that moves with the account balance is not a measurement.
+        # stage_injection makes the same exclusion for the same reason.
+        entry["request_failed"] = failed
+        scored.append(entry)
+
+    if verbose:
+        print(" " * 60, end="\r")
+
+    right_tool = [r for r in measured if r["tool_correct"]]
+
+    # Which tool was chosen when the expected one was not, so a systematic
+    # confusion (every alert question answered by a search) is visible rather
+    # than averaged away.
+    confusion: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for r in measured:
+        if not r["tool_correct"]:
+            expected = "|".join(r["acceptable_tools"]) or "none"
+            confusion[expected][str(r["chosen_tool"])] += 1
+
+    measured = [r for r in scored if not r["request_failed"]]
+
+    def by_tranche(name: str) -> dict:
+        """Reported apart, because averaging them hides both numbers.
+
+        `core` is the plan's fifteen: one tool each, named plainly. `hard`
+        is nine built as baits - a question whose keywords point at the wrong
+        tool, or whose subject is not one of the five tracked metrics, so
+        reaching for the trend tool returns an empty history that reads as
+        "you never had that test". A combined figure is dominated by whichever
+        tranche is larger and tells you nothing about either.
+        """
+        subset = [r for r in measured if r["tranche"] == name]
+        if not subset:
+            return {"n": 0}
+        right = [r for r in subset if r["tool_correct"]]
+        return {
+            "n": len(subset),
+            "tool_accuracy": M.mean(1.0 if r["tool_correct"] else 0.0 for r in subset),
+            "arg_accuracy_given_right_tool": (
+                M.mean(1.0 if r["arg_correct"] else 0.0 for r in right)
+                if right else float("nan")),
+            "both_correct": M.mean(1.0 if r["arg_correct"] else 0.0 for r in subset),
+        }
+
+    return {
+        # n is what was actually measured; the questions that errored are
+        # reported beside it rather than folded in.
+        "n": len(measured),
+        "questions": len(scored),
+        "unmeasured_n": len(scored) - len(measured),
+        "core": by_tranche("core"),
+        "hard": by_tranche("hard"),
+        "tool_accuracy": (
+            M.mean(1.0 if r["tool_correct"] else 0.0 for r in measured)
+            if measured else float("nan")),
+        # Conditional on the right tool: an argument score over wrong-tool
+        # rows would be scoring arguments of a call nobody would make.
+        "arg_accuracy_given_right_tool": (
+            M.mean(1.0 if r["arg_correct"] else 0.0 for r in right_tool)
+            if right_tool else float("nan")),
+        "both_correct": (
+            M.mean(1.0 if r["arg_correct"] else 0.0 for r in measured)
+            if measured else float("nan")),
+        "no_tool_called": no_call,
+        "multiple_tools_called": multi_call,
+        "unknown_tool_called": unknown_tool,
+        "request_errors": errors,
+        "confusion": {k: dict(v) for k, v in confusion.items()},
+        "latency_s": {"p50": M.percentile(latencies, 0.50),
+                      "p95": M.percentile(latencies, 0.95)},
+        "tools_offered": sorted(known),
+        # Recorded so a results file says which wording produced the number.
+        "instructions_sha": hashlib.sha256(system.encode("utf-8")).hexdigest()[:12],
+        "failures": [r for r in measured if not r["arg_correct"]],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -799,6 +1061,7 @@ def main() -> None:
             "extraction_v1": len(extraction_rows),
             "risk_v1": len(risk_rows),
             "golden_v1": len(questions),
+            "tool_use_v1": len(read_jsonl(args.testsets / "tool_use_v1.jsonl")),
         },
     }
 
@@ -818,7 +1081,8 @@ def main() -> None:
             print(f"fhir: exporting {len(extraction_rows)} reports as FHIR R4...")
         results["fhir"] = stage_fhir(extraction_rows, verbose)
 
-    llm_stages = [s for s in stages if s in ("extraction", "risk", "injection")]
+    llm_stages = [s for s in stages if s in ("extraction", "risk", "injection",
+                                             "tool_use")]
     if llm_stages:
         results["run"]["llm"] = asyncio.run(check_llm())
         sample_extraction = stratified(extraction_rows, "patient_id", args.limit)
@@ -841,6 +1105,11 @@ def main() -> None:
             if verbose:
                 print(f"injection: {len(cases)} attacks through the LLM...")
             results["injection"] = asyncio.run(stage_injection(args.data, cases, verbose))
+        if "tool_use" in stages:
+            tool_rows = read_jsonl(args.testsets / "tool_use_v1.jsonl")
+            if verbose:
+                print(f"tool_use: {len(tool_rows)} questions through the LLM...")
+            results["tool_use"] = asyncio.run(stage_tool_use(tool_rows, verbose))
 
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / f"{date.today().isoformat()}_{args.label}.json"
@@ -909,6 +1178,30 @@ def print_summary(results: Dict[str, object]) -> None:
         print(f"  patients fully valid  {fhir['patients_fully_valid']}/{fhir['patients']}"
               f"   readings not exported {fhir['readings_not_exported']}")
         print("  NOT independent: same author as the exporter (see EXPERIMENTS.md)")
+
+    tool_use = results.get("tool_use")
+    if tool_use and tool_use.get("n"):
+        print(f"\ntool_use       n={tool_use['n']:<4} "
+              f"right tool {pct(tool_use['tool_accuracy'])}")
+        print(f"  right args, given the right tool  "
+              f"{pct(tool_use['arg_accuracy_given_right_tool'])}")
+        print(f"  tool and args both right          {pct(tool_use['both_correct'])}")
+        for name in ("core", "hard"):
+            block = tool_use.get(name) or {}
+            if block.get("n"):
+                print(f"    {name:<5} n={block['n']:<3} right tool "
+                      f"{pct(block['tool_accuracy'])}  both right "
+                      f"{pct(block['both_correct'])}")
+        if tool_use.get("no_tool_called"):
+            print(f"  answered without calling a tool:  {tool_use['no_tool_called']}")
+        if tool_use.get("unmeasured_n"):
+            print(f"  PARTIAL: {tool_use['unmeasured_n']} question(s) could not be "
+                  f"scored (the request failed); rates above cover "
+                  f"n={tool_use['n']} of {tool_use['questions']}")
+        for expected, chosen in tool_use.get("confusion", {}).items():
+            for got, count in chosen.items():
+                print(f"    expected {expected} -> chose {got} ({count})")
+        print("  too few questions for a gate; see eval/EXPERIMENTS.md")
 
 
 if __name__ == "__main__":

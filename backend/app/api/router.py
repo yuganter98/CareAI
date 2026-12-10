@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 from app.api.endpoints import (auth, reports, ai, metrics, emergency,
-                               medications, users, agents, fhir)
+                               medications, users, agents, fhir, tokens)
 
 api_router = APIRouter()
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
@@ -12,3 +12,4 @@ api_router.include_router(emergency.router, prefix="/emergency", tags=["emergenc
 api_router.include_router(medications.router, prefix="/medications", tags=["medications"])
 api_router.include_router(agents.router, prefix="/agents", tags=["agents"])
 api_router.include_router(fhir.router, prefix="/fhir", tags=["fhir"])
+api_router.include_router(tokens.router, prefix="/tokens", tags=["tokens"])

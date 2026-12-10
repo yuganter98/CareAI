@@ -419,6 +419,120 @@ directions -- is **not** implemented. Round-tripping CareAI's own output back
 through its own parser would prove nothing, and no real Synthea bundle is in
 the repo to parse. Worth doing with a genuine Synthea export, which would
 also be the first FHIR in this project that CareAI did not write.
+## MCP tool selection: the easy half was at the ceiling
+
+The MCP server exposes three read-only tools (`get_metric_trend`,
+`search_reports`, `get_latest_alerts`). The question worth measuring is not
+whether a model can call a function — every provider can — but whether
+CareAI's **own tool descriptions** are good enough that a client picks the
+right one unaided. So `stage_tool_use` reads the tool specs off the running
+MCP server rather than restating them, and uses the server's shipped
+`instructions` as the system prompt. Edit a description into ambiguity and
+this number moves.
+
+`openai/gpt-4o-mini`, 24 questions, temperature 0:
+
+| | n | right tool | right args, given the right tool | both right |
+| --- | --- | --- | --- | --- |
+| `core` | 15 | 100.0% | 100.0% | 100.0% |
+| `hard` | 9 | 88.9% | 100.0% | 88.9% |
+| overall | 24 | 95.8% | 100.0% | 95.8% |
+
+### The first 15 questions were useless, and that is the finding
+
+The plan asked for "about 15 questions, scored on whether the client picked
+the right tool with the right arguments". Those fifteen scored **100.0% on
+the first run** — no wrong tool, no wrong argument, no empty confusion
+matrix to read, nothing to fix.
+
+That is not a good result. It is a metric that cannot move, which this
+project's own README lists as a pitfall ("Single-report Recall@5 is about
+100% by construction; don't put it in the table"). A set everything passes
+cannot detect the regression the set exists to detect. Three tools with
+plainly different jobs, asked about in plain language, is simply not a hard
+discrimination problem for a current model.
+
+So nine `hard` questions were added, built as **baits**: the keywords point
+at the wrong tool, or the subject is not one of the five metrics CareAI
+extracts, so reaching for the trend tool returns an empty history that reads
+as "you never had that test". Those nine score 88.9%, and the tranches are
+reported separately — a combined figure is dominated by whichever is larger
+and tells you nothing about either.
+
+### The one failure found a bug in the tool, not the model
+
+The single miss was `tu-016`, *"How has my cholesterol been trending?"*. The
+model called `get_metric_trend(metric="cholesterol")` — even though the tool
+description lists the five metrics it covers and cholesterol is not among
+them.
+
+Following what that call actually returned was more useful than the score:
+
+```
+"note": "No readings of 'cholesterol' for this user."
+```
+
+Which is **false in the way that matters**. CareAI does not extract
+cholesterol; it may well be printed on every report the patient owns. A model
+handed that sentence will tell the patient they have never had cholesterol
+tested. The eval did not catch a weak model, it caught a tool that lies
+politely when asked about something outside its range.
+
+`app/mcp/tools.py` now separates the two facts, and says which one it is:
+
+```
+"note": "CareAI does not extract 'cholesterol' as a tracked metric, so this
+         tool has nothing to report for it. This is NOT evidence that the
+         patient has never had it measured - it may appear in their reports.
+         Use search_reports to look.",
+"metric_is_tracked": false
+```
+
+The call is still scored wrong, because the first move was still wrong. But
+it is now a recoverable wrong move — the response names the tracked metrics
+and points at the tool that can answer — rather than a dead end that ends in
+a false statement to a patient.
+
+### Why this is not a gated metric
+
+Two separate reasons, worth not conflating:
+
+- **It needs an LLM**, so it belongs with the nightly stages for the same
+  reason extraction and risk do. A pull-request gate that calls a paid
+  endpoint is a gate that fails when a key expires.
+- **24 questions cannot support a floor.** One row is 4.2 percentage points
+  and one `hard` row is 11.1, both wider than any regression worth catching.
+  A threshold here would fire on noise.
+
+What it is good for is the decision it was built to inform: comparing two
+wordings of the same tool description.
+
+### No results file is committed for this run
+
+The figures above come from a complete clean run — 24 of 24 questions
+measured, zero request errors, `instructions_sha` `c677b115fa21`. Its
+artifact is not in `results/`, and that needs saying plainly rather than
+leaving a gap.
+
+The run after it hit OpenRouter's in-flight credit limit, and four scattered
+402s overwrote the file with a contaminated one. That file is deleted rather
+than committed. Two things came out of it:
+
+- **A measurement bug of mine, now fixed.** Those four failed requests were
+  scored as "the model called no tool", turning 95.8% into a reported 79.2%.
+  A request that never reached the model is not a wrong answer.
+  `stage_tool_use` now excludes errored rows from the rates and reports them
+  as `unmeasured_n`, exactly as `stage_injection` already did for the same
+  reason — a number that moves with the account balance is not a measurement.
+- **`FailFast` did its job.** Every later attempt aborted on five consecutive
+  failures and wrote nothing, which is why there is no artifact rather than a
+  plausible-looking bad one.
+
+Re-running `python eval/run_eval.py --stages tool_use` once the account has
+credit will bank the file. The numbers above were taken before the
+`metric_is_tracked` fix, which changed what the tool *returns*, not the
+descriptions or instructions that drive selection, so they stand for the
+shipped wording.
 
 ---
 
@@ -439,3 +553,12 @@ also be the first FHIR in this project that CareAI did not write.
   HL7 `validator_cli` over an exported bundle would turn it into a real
   conformance result, or produce a list of things to fix. Blocked here only
   by tool policy, not by anything about the code.
+- **A banked `tool_use` results file**, once the LLM account has credit. The
+  numbers are measured; the artifact is not committed.
+- **Tool descriptions, compared.** The stage reads them off the live server
+  precisely so two wordings can be scored against each other, and that
+  experiment has not been run. The obvious first one: does naming the five
+  tracked metrics in `get_metric_trend`'s description prevent the
+  `tu-016` cholesterol miss, or did the model never read that far?
+- **A second model on the tool-use set.** One model at 95.8% says little
+  about whether the descriptions or the model are carrying it.

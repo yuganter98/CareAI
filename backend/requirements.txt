@@ -51,6 +51,16 @@ langgraph==1.0.10
 # be a much larger thing to get wrong. See docs/langgraph-migration.md.
 langgraph-checkpoint-postgres==3.2.1
 
+# MCP server (app/mcp/), exposed over stdio for desktop clients.
+#
+# Pinned at 2.x deliberately. mcp 2.0 renamed FastMCP to MCPServer
+# (mcp.server.mcpserver) and moved several APIs, so 1.x code does not run on
+# it and vice versa; an unpinned install would break app/mcp/server.py the
+# next time either major line moved. 2.3.0 brings its own HTTP stack
+# (httpx2) rather than sharing the one openai uses, so it does not constrain
+# the rest of this file.
+mcp==2.3.0
+
 # FHIR R4 export (app/fhir/). Pinned because the library's own validation is
 # thin -- 8.4.0 accepts an out-of-value-set Observation.status without
 # complaint -- so app/fhir/validate.py covers the value sets, UCUM codes and

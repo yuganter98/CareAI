@@ -30,6 +30,8 @@ class User(Base):
     health_metrics = relationship("HealthMetric", back_populates="owner", cascade="all, delete")
     emergency_contacts = relationship("EmergencyContact", back_populates="user", cascade="all, delete")
     medications = relationship("Medication", back_populates="user", cascade="all, delete")
+    api_tokens = relationship("ApiToken", back_populates="user", cascade="all, delete")
+    alerts = relationship("Alert", back_populates="user", cascade="all, delete")
 
 class Report(Base):
     __tablename__ = "reports"
@@ -106,3 +108,108 @@ class AgentLog(Base):
     message = Column(String, nullable=True)                 # Optional detail / error text
     duration_ms = Column(Float, nullable=True)              # Execution time in milliseconds
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ApiToken(Base):
+    """A long-lived per-user token, for clients that cannot hold a login cookie.
+
+    The web app authenticates with a short-lived JWT in an HttpOnly cookie,
+    which suits a browser and nothing else. An MCP client is a separate
+    process on the user's machine: it is configured once, runs unattended and
+    has no way to complete a login form, so it needs a credential it can be
+    given and keep.
+
+    Only the SHA-256 of the token is stored, so a copy of this table does not
+    let its holder call the API. The plaintext is shown once, when the token
+    is minted, and is not recoverable afterwards.
+
+    Why SHA-256 and not bcrypt, when passwords here use bcrypt
+    ---------------------------------------------------------
+    bcrypt exists to make guessing a *low-entropy human-chosen* secret slow.
+    These tokens are 32 bytes from `secrets.token_urlsafe`, so there is
+    nothing to guess: brute force is infeasible by the key space alone, and a
+    work factor would buy no security. It would cost something, though -
+    bcrypt is deliberately slow, and every MCP tool call pays it on the way
+    in. A fast hash is the right tool for a high-entropy secret.
+
+    This is not an argument for hashing passwords with SHA-256, where the
+    entropy assumption does not hold.
+    """
+    __tablename__ = "api_tokens"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+
+    # What the user called it ("Claude Desktop, laptop"), so a token can be
+    # revoked by the thing that holds it rather than by an opaque id.
+    name = Column(String, nullable=False)
+
+    # Hex SHA-256 of the plaintext. Unique so two tokens cannot collide
+    # silently, and indexed because every authenticated MCP call looks a
+    # token up by exactly this column.
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+
+    # The first few characters of the token's *random part*, kept in the clear
+    # so the user can tell two tokens apart in a list. Not the leading
+    # "careai_pat_", which every token shares and which would identify
+    # nothing. Short enough to be useless to anyone who steals this table.
+    prefix = Column(String(12), nullable=False)
+
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_used_at = Column(DateTime, nullable=True)
+
+    # Set rather than deleted, so a revoked token stays visible as having
+    # existed. Authentication refuses any token with this set.
+    revoked_at = Column(DateTime, nullable=True)
+
+    user = relationship("User", back_populates="api_tokens")
+
+
+class Alert(Base):
+    """A record that CareAI raised a health alert for a user.
+
+    Before this table the alert existed only as a side effect: the emergency
+    agent sent an email and some SMS, logged a line, and returned. The risk
+    level was never persisted either, so there was no way to answer "what has
+    this patient been alerted about?" without re-running the pipeline over
+    every report. `get_latest_alerts` needs that answer, and deriving it at
+    read time from today's reference ranges would be a different claim - what
+    *would* alarm us now, not what the patient was actually told.
+
+    An alert outlives the report that caused it. `report_id` is nullable with
+    ON DELETE SET NULL, and `risk_level` and `reason` are copies rather than
+    lookups, because deleting a report should not erase the record that
+    someone was warned. A patient who asks "why was I called?" is owed that
+    record even after they have tidied up their files.
+    """
+    __tablename__ = "alerts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    report_id = Column(UUID(as_uuid=True),
+                       ForeignKey("reports.id", ondelete="SET NULL"),
+                       nullable=True, index=True)
+
+    # "HIGH". Stored as given rather than as an enum: the pipeline's own risk
+    # vocabulary lives in app/core/reference_ranges.py and a column that
+    # disagreed with it would be worse than a string.
+    risk_level = Column(String, nullable=False)
+
+    # Why, in the measured terms the risk floor uses, e.g.
+    # "glucose: critical; blood_pressure_systolic: elevated". Taken from the
+    # parsed values, not from the model's prose, so it cannot be talked out
+    # of saying what was wrong.
+    reason = Column(String, nullable=True)
+
+    # What was attempted, e.g. "email:1; sms:2".
+    channels = Column(String, nullable=True)
+
+    # "mock" while the SMS and email services are stubs that log and return
+    # True, which is what they do today. A row saying "sent" would be a
+    # claim this system cannot currently support; see
+    # app/notifications/sms_service.py.
+    delivery = Column(String, nullable=False, default="mock")
+
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    user = relationship("User", back_populates="alerts")

@@ -310,6 +310,57 @@ Tests mock the database and LLM, need no `.env`, and run in GitHub Actions on ev
 | GET    | /metrics/trends    | Analytics data  |
 | GET    | /fhir/Observation  | FHIR R4 export  |
 | GET    | /fhir/metadata     | CapabilityStatement |
+| POST   | /tokens            | Mint an MCP API token (shown once) |
+| GET    | /tokens            | List tokens, never their plaintext |
+| DELETE | /tokens/{id}       | Revoke a token  |
+
+---
+
+## 🔌 MCP Server
+
+Any MCP client — Claude Desktop, MCP Inspector — can query one patient's
+health data through three **read-only** tools:
+
+```bash
+cd backend && python -m app.mcp        # speaks MCP over stdio
+```
+
+| Tool | Answers |
+| --- | --- |
+| `get_metric_trend` | one lab metric over time, with its reference range and a per-reading assessment |
+| `search_reports` | hybrid search over the patient's reports, returning quoted excerpts with report id and page |
+| `get_latest_alerts` | high-risk alerts CareAI recorded, with the measured reason each fired |
+
+Authentication is a per-user API token (`CAREAI_API_TOKEN`), stored as a
+SHA-256 hash and re-checked on every call so revocation takes effect at once.
+**No tool accepts a user or patient argument** — whose data a call sees comes
+from the token and nothing else. Setup, MCP Inspector and the design notes are
+in [docs/mcp-server.md](docs/mcp-server.md).
+
+Three things stated plainly, because they are easy to miss:
+
+* **Excerpts are patient documents, not instructions.** CareAI's output guards
+  run on answers *CareAI's* model writes; they cannot run on the client's.
+  Report text is attacker-controlled, so excerpts containing instruction-like
+  phrasing come back flagged. Flagging is weaker than neutralising and an
+  injection outside the known markers passes through unflagged.
+* **Alerts marked `delivery: "mock"` were never sent.** The SMS and email
+  services are stubs that log and return success. A client must not tell a
+  patient they were contacted.
+* **Tokens have no scopes and no expiry.** Every tool is read-only over the
+  holder's own data, so a scope that could only say "all of it" would be
+  decoration. If a write tool is ever added, scopes must arrive with it.
+
+Alerts are a new table. Before this, an alert existed only as a side effect —
+an email, some SMS, a log line — and the risk level was never persisted, so
+"what has this patient been alerted about?" had no answer short of re-running
+the pipeline over every report.
+
+Tool selection is measured: `python eval/run_eval.py --stages tool_use` scores
+whether a model picks the right tool with the right arguments, using the tool
+specs read off the running server rather than a copy. See
+[eval/EXPERIMENTS.md](eval/EXPERIMENTS.md) for the number and why it is not a
+gated metric.
 
 ---
 

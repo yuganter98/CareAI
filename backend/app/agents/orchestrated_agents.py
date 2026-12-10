@@ -182,10 +182,16 @@ class EmergencyAgent(BaseAgent):
             user_id = state.get("user_id")
             if db and user_id:
                 from app.agents.emergency_agent import evaluate_and_trigger_emergency
+                # report_id and report_text are passed so the recorded alert
+                # can say which report triggered it and why, in the measured
+                # terms the risk floor reads off the page rather than the
+                # model's prose.
                 await evaluate_and_trigger_emergency(
                     user_id=user_id,
                     analysis_result={"risk_level": "HIGH"},
                     db=db,
+                    report_id=state.get("report_id"),
+                    report_text=state.get("report_text"),
                 )
             else:
                 self.logger.error("DB or user_id missing — cannot dispatch alerts.")
