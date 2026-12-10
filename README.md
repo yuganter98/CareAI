@@ -308,6 +308,40 @@ Tests mock the database and LLM, need no `.env`, and run in GitHub Actions on ev
 | POST   | /ai/copilot-chat   | Chat with AI    |
 | POST   | /ai/explain        | Explain results |
 | GET    | /metrics/trends    | Analytics data  |
+| GET    | /fhir/Observation  | FHIR R4 export  |
+| GET    | /fhir/metadata     | CapabilityStatement |
+
+---
+
+## 🏥 FHIR R4 Export
+
+Extracted lab values are served as FHIR R4 `Observation` resources, so another
+system can read them without knowing anything about CareAI:
+
+```
+GET /api/v1/fhir/Observation              -> a searchset Bundle
+GET /api/v1/fhir/Observation?code=2345-7  -> glucose only
+GET /api/v1/fhir/Observation/$validate    -> CareAI's own conformance report
+```
+
+Each resource carries its LOINC code, a UCUM-coded value, the reference range,
+a High/Low interpretation and the date. **4027 resources across all 40
+synthetic patients pass CareAI's conformance checks**, measured by
+`python eval/run_eval.py --stages fhir` and gated in CI -- the stage needs no
+API key and no database, so it blocks a pull request rather than running
+nightly.
+
+Three things that claim is careful about:
+
+* The mapping covers exactly the five analytes CareAI extracts (glucose,
+  haemoglobin, creatinine, systolic and diastolic BP). An unmapped metric is
+  **not** exported rather than exported under a guessed LOINC code.
+* The pass rate is CareAI's own validator agreeing with CareAI's own exporter,
+  which is agreement with one reading of R4 and not conformance to it. The
+  official HL7 `validator_cli` has not been run. See
+  [eval/EXPERIMENTS.md](eval/EXPERIMENTS.md).
+* No `Patient` resource is exported. The bundle references `Patient/<id>` and
+  carries no name, email, phone number or address.
 
 ---
 

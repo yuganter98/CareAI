@@ -38,8 +38,23 @@ def dig(data: Any, dotted: str) -> Any:
     return node
 
 
-def _fmt(value: Any) -> str:
-    return f"{value:.3f}" if isinstance(value, (int, float)) else str(value)
+def _fmt(value: Any, against: Any = None) -> str:
+    """
+    A number at three decimals, or at more when three would hide a failure.
+
+    A gate on an exact metric can be missed by a margin smaller than the
+    display. The FHIR pass rate has a floor of exactly 1.000, so one bad
+    resource in 4027 reads as "1.000 is below the floor 1.000" -- a true
+    message that looks like a bug in the gate and invites being dismissed as
+    one. When the two round to the same string, widen until they differ.
+    """
+    if not isinstance(value, (int, float)):
+        return str(value)
+    digits = 3
+    if isinstance(against, (int, float)) and value != against:
+        while digits < 12 and f"{value:.{digits}f}" == f"{against:.{digits}f}":
+            digits += 1
+    return f"{value:.{digits}f}"
 
 
 def main() -> int:
@@ -74,9 +89,10 @@ def main() -> int:
         ok = value >= floor
         if not ok:
             failures.append(
-                f"{spec['name']}: {value:.3f} is below the floor {floor:.3f} "
-                f"(baseline {spec.get('measured', float('nan')):.3f})")
-        rows.append((spec["name"], _fmt(value), _fmt(floor),
+                f"{spec['name']}: {_fmt(value, floor)} is below the floor "
+                f"{_fmt(floor)} "
+                f"(baseline {_fmt(spec.get('measured', float('nan')))})")
+        rows.append((spec["name"], _fmt(value, floor), _fmt(floor),
                      "PASS" if ok else "FAIL", spec["path"]))
 
     for rel in gate.get("relations", []):

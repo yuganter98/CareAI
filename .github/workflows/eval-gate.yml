@@ -74,8 +74,8 @@ jobs:
           python eval/build_testsets.py
           python eval/generate_injections.py
 
-      - name: Run the retrieval stages
-        run: python eval/run_eval.py --stages index,retrieval --label ci
+      - name: Run the deterministic stages
+        run: python eval/run_eval.py --stages index,retrieval,fhir --label ci
 
       # The newest results file rather than a date-stamped name: run_eval.py
       # names it with the *local* date, so reconstructing it with `date -u`

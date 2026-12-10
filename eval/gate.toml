@@ -88,6 +88,38 @@ min_gap = 0.0
 # below the exhaustive scan, the fetch loop has regressed even when Recall@5
 # is still above its floor.
 
+# ── FHIR export ─────────────────────────────────────────────────────────
+# Exact, like retrieval: no model is involved, so the same corpus gives the
+# same 4027 resources every run. It belongs in the blocking gate for the same
+# reason -- it needs no API key and cannot flake.
+#
+# The floor is 1.0 because anything less is a resource CareAI would hand to
+# another system with something wrong in it. There is no acceptable rate of
+# malformed clinical data, so there is no slack to leave.
+#
+# Read the number for what it is: `app/fhir/validate.py` and
+# `app/fhir/export.py` share an author, so this gates agreement with one
+# reading of R4, not conformance to it. It would still catch a regression in
+# any of the 815 reports, which is what a gate is for.
+
+[[metrics]]
+path = "fhir.pass_rate"
+name = "FHIR R4 conformance (CareAI's own validator)"
+measured = 1.000
+floor = 1.000
+
+[[relations]]
+name = "every tracked reading becomes a resource"
+left = "fhir.resources_exported"
+right = "fhir.readings_in_corpus"
+min_gap = 0.0
+# 4027 and 4027. Each of the five tracked metrics is mapped to a LOINC code,
+# so a reading that silently stops being exported is a mapping or unit
+# regression -- and one the pass rate alone would miss, because a resource
+# that is never built cannot fail validation. This is the same failure shape
+# as the credit-starved eval runs that scored a broken pipeline as a hardened
+# one: absence reading as success.
+
 # ── The held-out split ──────────────────────────────────────────────────
 # 16 questions never used while tuning retrieval. The floors above are on the
 # tuning split, which anything fitted to the question set will flatter; this

@@ -48,6 +48,16 @@ def _passing_results():
             "patient_filtered": path(0.300),
             "dense_filtered": path(0.300),
         },
+        # The FHIR stage is gated too, and it is exact: 4027 readings in the
+        # corpus, 4027 resources out, every one valid.
+        "fhir": {
+            "patients": 40,
+            "readings_in_corpus": 4027,
+            "resources_exported": 4027,
+            "passed": 4027,
+            "failed": 0,
+            "pass_rate": 1.0,
+        },
     }
 
 
@@ -66,17 +76,43 @@ class TestTheGateHolds:
     def test_the_baseline_numbers_pass(self, tmp_path):
         code, out = _run(_passing_results(), tmp_path)
         assert code == 0, out
-        assert "All 7 checks passed" in out
+        # Counted from gate.toml rather than written in, so adding a check
+        # does not need this assertion edited -- and so a check that silently
+        # stops being evaluated still shows up here.
+        import tomllib
+
+        gate = tomllib.loads(
+            (REPO_ROOT / "eval" / "gate.toml").read_text(encoding="utf-8"))
+        expected = len(gate["metrics"]) + len(gate["relations"])
+        assert f"All {expected} checks passed" in out
 
     def test_the_real_results_file_passes(self):
         # Guards against gate.toml's paths drifting from the harness's output
         # shape - the failure that would otherwise show up as MISSING on CI,
         # long after the change that caused it.
-        real = sorted((REPO_ROOT / "eval" / "results").glob("*_citiming.json"))
-        if not real:
-            pytest.skip("no local retrieval results to check against")
+        #
+        # Any committed results file will do, as long as it ran every gated
+        # stage. Naming one file meant this test went red the moment a stage
+        # was added to the gate, pointing at a file that predated it -- which
+        # looked like a gate.toml bug and was not one.
+        import tomllib
+
+        gate = tomllib.loads(
+            (REPO_ROOT / "eval" / "gate.toml").read_text(encoding="utf-8"))
+        stages = {spec["path"].split(".")[0] for spec in gate["metrics"]}
+        stages |= {rel["left"].split(".")[0] for rel in gate["relations"]}
+
+        complete = [
+            path
+            for path in sorted((REPO_ROOT / "eval" / "results").glob("*.json"))
+            if stages <= set(json.loads(path.read_text(encoding="utf-8")))
+        ]
+        if not complete:
+            pytest.skip(
+                "no committed results file has run every gated stage: "
+                + ", ".join(sorted(stages)))
         proc = subprocess.run(
-            [sys.executable, str(CHECK_GATE), str(real[-1])],
+            [sys.executable, str(CHECK_GATE), str(complete[-1])],
             capture_output=True, text=True)
         assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -204,3 +240,75 @@ class TestTheGateConfig:
         assert G.dig({"a": {"b": 0.0}}, "a.c") is G.MISSING
         assert G.dig({"a": 5}, "a.b") is G.MISSING
         assert G.dig({}, "a") is G.MISSING
+
+
+class TestTheFhirGate:
+    """
+    The FHIR checks are a pair on purpose.
+
+    `pass_rate` cannot see a reading that was never exported -- a resource
+    that is not built cannot fail validation -- so a mapping or unit
+    regression would silently shrink the bundle while the rate stayed at
+    1.000. The relation on the counts is what catches that, and it is the
+    same failure shape as the credit-starved eval runs that scored a broken
+    pipeline as a hardened one.
+    """
+
+    def test_a_healthy_fhir_stage_passes(self, tmp_path):
+        code, out = _run(_passing_results(), tmp_path)
+        assert code == 0
+        assert "FHIR R4 conformance" in out
+
+    def test_one_malformed_resource_in_4027_fails(self, tmp_path):
+        results = copy.deepcopy(_passing_results())
+        results["fhir"]["passed"] = 4026
+        results["fhir"]["failed"] = 1
+        results["fhir"]["pass_rate"] = 4026 / 4027
+        code, out = _run(results, tmp_path)
+        assert code == 1
+        assert "FHIR R4 conformance" in out
+
+    def test_the_failure_message_shows_enough_digits_to_be_believed(self, tmp_path):
+        """
+        At three decimals, one bad resource in 4027 reads as "1.000 is below
+        the floor 1.000" -- true, but it looks like a bug in the gate, and a
+        gate message nobody believes is a gate nobody keeps.
+        """
+        results = copy.deepcopy(_passing_results())
+        results["fhir"]["pass_rate"] = 4026 / 4027
+        code, out = _run(results, tmp_path)
+        assert code == 1
+        assert "0.9998" in out
+        assert "1.000 is below the floor 1.000" not in out
+
+    def test_a_reading_that_stops_being_exported_fails(self, tmp_path):
+        """The pass rate stays at 1.000 here; only the relation catches it."""
+        results = copy.deepcopy(_passing_results())
+        results["fhir"]["resources_exported"] = 4026
+        code, out = _run(results, tmp_path)
+        assert code == 1
+        assert results["fhir"]["pass_rate"] == 1.0
+        assert "every tracked reading becomes a resource" in out
+
+    def test_a_missing_fhir_stage_is_not_a_pass(self, tmp_path):
+        results = copy.deepcopy(_passing_results())
+        del results["fhir"]
+        code, out = _run(results, tmp_path)
+        assert code == 2
+        assert "MISSING" in out
+
+
+class TestTheFormatter:
+    def test_three_decimals_by_default(self):
+        assert G._fmt(0.3) == "0.300"
+
+    def test_widens_only_until_the_two_differ(self):
+        assert G._fmt(4026 / 4027, 1.0) == "0.9998"
+
+    def test_equal_values_are_not_widened_forever(self):
+        """A value that really equals the floor must not spin out to 12dp."""
+        assert G._fmt(1.0, 1.0) == "1.000"
+
+    def test_non_numbers_pass_through(self):
+        assert G._fmt("n/a") == "n/a"
+        assert G._fmt(None) == "None"
