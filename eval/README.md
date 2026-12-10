@@ -12,7 +12,7 @@ and the `make eval` harness.
 pip install -r backend/requirements-dev.txt
 make corpus        # ~800 synthetic reports        (eval/data, gitignored)
 make testsets      # the four test sets            (eval/testsets, committed)
-make eval          # index + retrieval scoring     (no LLM needed)
+make eval          # index, retrieval, FHIR        (no LLM needed)
 make eval-full     # every stage                   (needs an LLM endpoint)
 ```
 
@@ -56,6 +56,17 @@ keyword match, not a semantic one.
 
 Held-out set: Recall@5 28.1% (n=16), close to the tuning split's 30%, so
 nothing has been tuned against the test set yet — as expected for a baseline.
+
+### FHIR export (`--stages fhir`)
+
+Exact and offline: no model, no database, no API key. It builds an
+`Observation` for every reading in `extraction_v1` -- 4027 across 40 patients
+-- and runs CareAI's conformance checks over each bundle. 100% pass, nothing
+dropped; it is a blocking gate for the same reason retrieval is.
+
+The number is agreement between an exporter and a validator with the same
+author, not independent conformance. `EXPERIMENTS.md` says what that is worth
+and what would settle it.
 
 ### The LLM stages
 

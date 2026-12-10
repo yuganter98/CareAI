@@ -25,7 +25,7 @@ testsets:
 eval: eval-retrieval
 
 eval-retrieval:
-	$(PY) eval/run_eval.py --stages index,retrieval --label baseline
+	$(PY) eval/run_eval.py --stages index,retrieval,fhir --label baseline
 
 eval-full: check-llm
 	$(PY) eval/run_eval.py --stages all --label baseline

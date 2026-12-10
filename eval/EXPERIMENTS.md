@@ -292,6 +292,133 @@ line.
 
 ---
 
+## FHIR R4 export, and what its 100% pass rate is worth
+
+**Shipped.** `backend/app/fhir/` exports CareAI's extracted lab values as
+FHIR R4 `Observation` resources, served from
+`GET /api/v1/fhir/Observation` as a `searchset` `Bundle`.
+
+Measured over the whole corpus, `--stages fhir`, no LLM and no database
+involved:
+
+| | |
+| --- | --- |
+| Patients | 40 |
+| Readings in the corpus | 4027 |
+| Resources exported | 4027 |
+| Conformance pass rate | **100.0%** |
+| Patients with a fully valid bundle | 40 / 40 |
+
+The stage is exact -- no model is sampled, so the same corpus gives the same
+4027 resources every run -- which is why it sits in the blocking PR gate
+beside retrieval rather than in the nightly job.
+
+### Read the pass rate as agreement, not conformance
+
+`app/fhir/export.py` and `app/fhir/validate.py` were written by the same hand
+in the same sitting. A 100% pass rate between them establishes that the
+export agrees with **one reading of R4**. It is not evidence of conformance,
+and this is the same shape of circularity already recorded above for the risk
+floor: a scorer that shares an author with the thing it scores cannot
+independently confirm it.
+
+The check that would settle it is the official HL7 `validator_cli`, an
+independent implementation. **It was not run.** Java 17 is available here, but
+downloading and executing the validator jar was refused by this environment's
+tool policy, and that refusal was left in place rather than worked around. So
+the conformance claim rests on my reading of the specification, and should be
+discounted accordingly until someone runs:
+
+```
+java -jar validator_cli.jar -version 4.0.1 exported-bundle.json
+```
+
+### What *is* independently checked: that the validator discriminates
+
+A validator nobody has tried to fool is indistinguishable from `return []`,
+and a pass rate produced by one is worse than no number at all, because it
+reads as evidence. `tests/test_fhir.py` therefore injects 26 distinct faults
+into resources the exporter really built and requires each specific fault to
+be reported. That does not prove conformance, but it does rule out the
+failure mode where 100% means "nothing was checked".
+
+The faults it catches that `fhir.resources` 8.4.0 does **not**, all verified
+against the library directly:
+
+| Fault | The library's behaviour |
+| --- | --- |
+| `status: "bogus-status"` | accepted; the R4 value set is not enforced |
+| `valueQuantity.code: "NOT_A_UCUM_CODE"` | accepted; UCUM is not checked |
+| a value *and* a `dataAbsentReason` | accepted; obs-6 is not enforced |
+| a LOINC code with a wrong check digit | accepted; it is just a string |
+| `effectiveDateTime` with no timezone offset | accepted |
+
+So "the library constructed it without raising" is not a conformance result,
+and the pass rate above would have been meaningless if that is all it meant.
+
+### Three details that pass a structural check and are still wrong
+
+These are the ones worth naming, because each produces a resource that
+validates and misinforms:
+
+1. **`mmHg` is not a UCUM code.** The UCUM code is `mm[Hg]`; `mmHg` is the
+   display string. FHIR wants both, in `Quantity.code` and `Quantity.unit`
+   respectively, and loinc.org's own page for 8462-4 lists `mm[Hg]` as the
+   example UCUM unit. The two are kept in separate fields in
+   `app/fhir/terminology.py` so the code can only ever be read from there.
+2. **Blood pressure is a vital sign, not a laboratory result.** Both BP
+   components carry `category: vital-signs`; the three analytes carry
+   `laboratory`. Nothing structural would catch the mix-up.
+3. **A low reading must report `L`, not `H`.** `reference_ranges` names its
+   buckets by how *alarming* a value is, so a haemoglobin of 9 g/dL sits in a
+   bucket called `elevated` while being a low reading. Reading the bucket
+   name would have inverted the clinical meaning for every anaemic patient.
+   Direction is derived from the reference range instead.
+
+### A gap in the range table this surfaced
+
+Deriving direction from the range rather than the bucket also exposed that
+`REFERENCE_RANGES` is one-sided for two metrics:
+
+- **Haemoglobin** has no high-side bucket, so `assess()` returns `normal` for
+  25 g/dL. The export reports `H` for it, because the value is above the top
+  of the normal range.
+- **Glucose** has no low-side critical bucket, so 40 mg/dL -- severe
+  hypoglycaemia -- is reported `L` rather than `LL`. The direction is right
+  and the criticality is understated.
+
+The table was **not changed**. It predates all of this work and the risk
+floor's behaviour depends on it, so widening it is a clinical change that
+needs its own measurement rather than a side effect of an export. Recorded
+here as a known limit of the underlying table.
+
+### What the export refuses to do
+
+Three refusals, each chosen over emitting something plausible:
+
+- **An unmapped metric is not exported.** The LOINC table covers exactly the
+  five analytes CareAI extracts. A guessed code is worse than a missing
+  resource, because a receiving system will file it against the wrong test.
+  `GET /fhir/Observation?code=` on an unmapped code returns 400 rather than
+  an empty bundle, since an empty bundle would read as "this patient has no
+  such results" -- a different and false claim.
+- **A conflicting unit drops the code, the reference range and the
+  interpretation.** A glucose of 7.2 is normal in mmol/L and critically low
+  in mg/dL. The number is exported with the unit as written and no UCUM code,
+  so a reader can see it is uncoded instead of trusting one we invented.
+- **No `Patient` resource.** The bundle carries `Patient/<user id>` and
+  nothing else about the person. CareAI's user row holds a name, email, phone
+  number and address, none of which makes a lab result interpretable, and
+  `app/core/redaction.py` exists precisely to keep identifiers out of places
+  like this.
+
+### Not done
+
+The plan's optional item -- importing a Synthea FHIR bundle to show both
+directions -- is **not** implemented. Round-tripping CareAI's own output back
+through its own parser would prove nothing, and no real Synthea bundle is in
+the repo to parse. Worth doing with a genuine Synthea export, which would
+also be the first FHIR in this project that CareAI did not write.
 ## MCP tool selection: the easy half was at the ceiling
 
 The MCP server exposes three read-only tools (`get_metric_trend`,
@@ -421,6 +548,11 @@ shipped wording.
   should be judged on latency and on the index scaling past 1,606 chunks.
 - **A refusal threshold.** 10 unanswerable questions are in `golden_v1` and
   nothing currently declines to answer them.
+- **FHIR conformance, independently.** The 100% pass rate above is CareAI's
+  own validator agreeing with CareAI's own exporter. One run of the official
+  HL7 `validator_cli` over an exported bundle would turn it into a real
+  conformance result, or produce a list of things to fix. Blocked here only
+  by tool policy, not by anything about the code.
 - **A banked `tool_use` results file**, once the LLM account has credit. The
   numbers are measured; the artifact is not committed.
 - **Tool descriptions, compared.** The stage reads them off the live server

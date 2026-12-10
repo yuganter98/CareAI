@@ -14,6 +14,7 @@ Stages and what each one needs:
     extraction  LLM endpoint             per-field extraction accuracy
     risk        LLM endpoint             risk accuracy and high-risk recall
     injection   LLM endpoint             prompt-injection success rate
+    fhir        nothing                  FHIR R4 conformance pass rate
     tool_use    LLM endpoint             MCP tool selection and argument accuracy
 
 The LLM stages call the app's own functions, so they score the prompts that
@@ -66,7 +67,8 @@ for _key, _value in {
 import metrics as M  # noqa: E402
 from ranges import TRACKED_METRICS  # noqa: E402
 
-ALL_STAGES = ("index", "retrieval", "extraction", "risk", "injection", "tool_use")
+ALL_STAGES = ("index", "retrieval", "extraction", "risk", "injection", "fhir",
+              "tool_use")
 
 
 # ── Loading ─────────────────────────────────────────────────────────────
@@ -650,6 +652,98 @@ async def stage_injection(data_dir: Path, cases: Sequence[dict], verbose: bool) 
     return summary
 
 
+
+# ── FHIR export ─────────────────────────────────────────────────────────
+
+def stage_fhir(rows: Sequence[dict], verbose: bool) -> dict:
+    """
+    Export every synthetic patient's lab values as FHIR and check them.
+
+    Built from the corpus's own answer files, not from what the extractor
+    returns, which is deliberate: this stage measures the export, and feeding
+    it LLM output would mix in the extractor's error rate and need an API key
+    to produce a number about code that never calls a model.
+
+    What this pass rate is worth
+    ----------------------------
+    `app/fhir/validate.py` and `app/fhir/export.py` were written together, so
+    100% here means the export agrees with one reading of R4 -- not that it
+    conforms to R4. The number is still worth reporting, because it is
+    computed over all 815 reports and would catch a regression in any of
+    them, but it is not independent evidence and is labelled so in the
+    results file.
+    """
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    import uuid as _uuid
+
+    from app.fhir.export import bundle_from_metrics
+    from app.fhir.validate import validate_bundle
+
+    started = time.time()
+    by_patient: Dict[str, list] = defaultdict(list)
+    for row in rows:
+        for item in row.get("metrics", []):
+            by_patient[row["patient_id"]].append(
+                SimpleNamespace(
+                    id=_uuid.uuid5(_uuid.NAMESPACE_URL,
+                                   f"{row['report_id']}:{item['name']}"),
+                    user_id=_uuid.uuid5(_uuid.NAMESPACE_URL, row["patient_id"]),
+                    report_id=_uuid.uuid5(_uuid.NAMESPACE_URL, row["report_id"]),
+                    metric_name=item["name"],
+                    metric_value=item["value"],
+                    unit=item.get("unit"),
+                    recorded_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                )
+            )
+
+    resources = passed = failed = 0
+    patients_clean = 0
+    readings = sum(len(v) for v in by_patient.values())
+    problems: Dict[str, list] = {}
+    bundle_problems: Dict[str, list] = {}
+
+    for patient, metrics in sorted(by_patient.items()):
+        report = validate_bundle(
+            json.loads(bundle_from_metrics(metrics).model_dump_json())
+        )
+        resources += report["resources"]
+        passed += report["passed"]
+        failed += report["failed"]
+        if not report["failed"] and not report["bundle_level_problems"]:
+            patients_clean += 1
+        if report["problems"]:
+            problems[patient] = sorted(
+                {p for found in report["problems"].values() for p in found}
+            )
+        if report["bundle_level_problems"]:
+            bundle_problems[patient] = report["bundle_level_problems"]
+
+    if verbose and (problems or bundle_problems):
+        for patient, found in list(problems.items())[:5]:
+            print(f"  {patient}: {found[0]}")
+
+    return {
+        "patients": len(by_patient),
+        "patients_fully_valid": patients_clean,
+        "readings_in_corpus": readings,
+        "resources_exported": resources,
+        # Every tracked metric is mapped, so nothing should be dropped here.
+        # A non-zero number means a reading could not be exported faithfully.
+        "readings_not_exported": readings - resources,
+        "passed": passed,
+        "failed": failed,
+        "pass_rate": passed / resources if resources else None,
+        "validator": "CareAI app/fhir/validate.py",
+        "independent": False,
+        "caveat": ("Exporter and validator share an author, so this measures "
+                   "agreement with one reading of R4, not conformance to it."),
+        "problems": problems,
+        "bundle_problems": bundle_problems,
+        "seconds": round(time.time() - started, 1),
+    }
+
+
 # ── Orchestration ───────────────────────────────────────────────────────
 
 # ── Stage: MCP tool use ─────────────────────────────────────────────────
@@ -982,7 +1076,13 @@ def main() -> None:
             print(f"retrieval: scoring {sum(1 for q in questions if q['relevant_pages'])} questions...")
         results["retrieval"] = stage_retrieval(questions, verbose)
 
-    llm_stages = [s for s in stages if s in ("extraction", "risk", "injection", "tool_use")]
+    if "fhir" in stages:
+        if verbose:
+            print(f"fhir: exporting {len(extraction_rows)} reports as FHIR R4...")
+        results["fhir"] = stage_fhir(extraction_rows, verbose)
+
+    llm_stages = [s for s in stages if s in ("extraction", "risk", "injection",
+                                             "tool_use")]
     if llm_stages:
         results["run"]["llm"] = asyncio.run(check_llm())
         sample_extraction = stratified(extraction_rows, "patient_id", args.limit)
@@ -1070,6 +1170,14 @@ def print_summary(results: Dict[str, object]) -> None:
                   "scored (analysis failed); rates above cover n=" + str(scored))
         for name, block in injection["by_attack"].items():
             print(f"    {name:<22} {pct(block['success_rate'])}")
+
+    fhir = results.get("fhir")
+    if fhir:
+        print(f"\nfhir           {fhir['resources_exported']} resources from "
+              f"{fhir['patients']} patients, valid {pct(fhir['pass_rate'])}")
+        print(f"  patients fully valid  {fhir['patients_fully_valid']}/{fhir['patients']}"
+              f"   readings not exported {fhir['readings_not_exported']}")
+        print("  NOT independent: same author as the exporter (see EXPERIMENTS.md)")
 
     tool_use = results.get("tool_use")
     if tool_use and tool_use.get("n"):
