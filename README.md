@@ -188,11 +188,35 @@ Example response:
 ## 🔍 RAG Pipeline
 
 * Embeddings: `all-MiniLM-L6-v2`
-* Vector store: FAISS
-* Chunking: 500 words + overlap
-* Per-report filtering
+* Vector store: **FAISS (local files) or pgvector (Postgres)** — `VECTOR_BACKEND`
+* Lexical: BM25, fused with dense results by Reciprocal Rank Fusion
+* Chunking: 500 words + overlap, page-bounded
+* Per-report filtering **before** the top-k cut
 
 👉 Enables **accurate, context-aware answers**
+
+### Why there are two backends
+
+FAISS keeps the index in two files beside the process. That is fine on a
+laptop and fatal anywhere with an ephemeral filesystem: on Cloud Run or
+Render the instance scales to zero and the index is gone on the next cold
+start. It fails *silently* — an empty index returns no chunks, so the
+Copilot answers from no context and stops citing anything, with no error
+anywhere.
+
+`VECTOR_BACKEND=pgvector` puts both halves of retrieval — vectors **and** the
+BM25 corpus, which lived in the same file — in Postgres. The default stays
+`faiss` so a fresh clone and the CI retrieval gate still run with no database.
+
+The migration is built to be a measurable no-op, and three choices follow
+from that: no ANN index (FAISS `IndexFlatL2` is exact, so pgvector stays
+exact — HNSW is a separate, measured change), distances squared before
+scoring (FAISS returns squared L2, pgvector's `<->` does not), and BM25
+ranked by the very same function, not a `ts_rank` rewrite. See
+[eval/EXPERIMENTS.md](eval/EXPERIMENTS.md) for the before/after.
+
+One thing genuinely improves: ownership becomes a `WHERE` clause on the same
+scan, so the FAISS path's widening over-fetch loop disappears.
 
 ---
 

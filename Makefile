@@ -1,6 +1,6 @@
 PY ?= python
 
-.PHONY: help corpus testsets eval eval-retrieval eval-full check-llm compare gate mcp mcp-inspector test clean-eval
+.PHONY: help corpus testsets eval eval-retrieval eval-full check-llm compare gate pgvector eval-pgvector mcp mcp-inspector test clean-eval
 
 help:
 	@echo "corpus          generate the synthetic report corpus (eval/data, gitignored)"
@@ -10,6 +10,8 @@ help:
 	@echo "check-llm       one test call to the configured LLM, then exit"
 	@echo "compare         significance-test the retrieval paths in RESULTS=<file>"
 	@echo "gate            check RESULTS=<file> against the CI floors in eval/gate.toml"
+	@echo "pgvector        create the pgvector table (DATABASE_URL or --dsn)"
+	@echo "eval-pgvector   retrieval scored against Postgres instead of FAISS"
 	@echo "mcp             run the MCP server on stdio (needs CAREAI_API_TOKEN)"
 	@echo "mcp-inspector   open MCP Inspector against the server"
 	@echo "test            backend test suite"
@@ -42,6 +44,14 @@ compare:
 # What CI blocks a pull request on. Deterministic, so no API key needed.
 gate:
 	$(PY) eval/check_gate.py $(RESULTS)
+
+pgvector:
+	cd backend && $(PY) scripts/migrate_pgvector.py
+
+# The same questions and the same corpus as `make eval`, scored against
+# Postgres. The two should agree; that agreement is the migration's test.
+eval-pgvector:
+	VECTOR_BACKEND=pgvector $(PY) eval/run_eval.py --stages index,retrieval --label pgvector
 
 # Launched by an MCP client, not run as a service. Useful by hand only to see
 # that it starts; it waits on stdin for protocol traffic.
