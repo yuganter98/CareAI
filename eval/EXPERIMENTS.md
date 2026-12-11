@@ -536,6 +536,117 @@ shipped wording.
 
 ---
 
+## pgvector: a migration that had to change nothing, and the two bugs that said otherwise
+
+**Shipped**, behind `VECTOR_BACKEND`. FAISS keeps the index in two files
+beside the process. On Cloud Run or Render the filesystem is ephemeral and
+the instance scales to zero, so the index is gone on the next cold start -
+and it fails silently: an empty index returns no chunks, the Copilot answers
+from no context, and nothing anywhere logs an error. Week 7 cannot deploy
+without fixing that.
+
+Both halves of retrieval lived in those files, not just the vectors: BM25
+read the same `faiss_metadata.npy`. Moving the embeddings alone would have
+left keyword search just as broken.
+
+### The result
+
+Same corpus (803 reports, 1,606 chunks), same 80 questions, same embedding
+model. Every numeric field in both results files, compared programmatically:
+
+| | FAISS | pgvector |
+| --- | --- | --- |
+| `patient_filtered` Recall@5 / MRR@10 / nDCG@10 | 30.0% / 0.230 / 0.285 | **identical** |
+| `dense_filtered` | 30.0% / 0.230 / 0.285 | **identical** |
+| `bm25` | 38.8% / 0.422 / 0.404 | **identical** |
+| `hybrid_rrf` | 35.6% / 0.267 / 0.329 | **identical** |
+| cross-report / multi-step / single-report | 20.0% / 30.0% / 50.0% | **identical** |
+| held-out Recall@5 | 28.1% | **identical** |
+
+**130 numeric fields compared; the only ones that differ are latency.**
+Every quality metric agrees to 1e-12, which is what "a correctness no-op by
+construction" is supposed to mean and is why it was worth saying up front
+that it would be.
+
+Three design choices bought that, and each is a place where the obvious
+alternative would have quietly moved the numbers:
+
+- **No ANN index.** `IndexFlatL2` is exact brute force, so pgvector stays
+  exact. HNSW would be approximate - a legitimate change, but one that has
+  to be measured on its own rather than smuggled in under a migration.
+- **Squared distances.** `faiss.IndexFlatL2` returns squared L2; pgvector's
+  `<->` returns the distance. Checked against faiss directly rather than
+  recalled. A plain `1/(1+d)` would have changed every score the API and
+  the MCP `search_reports` tool report, while leaving rank-based metrics
+  untouched - so the eval would never have caught it.
+- **The same BM25 function.** `rank_bm25` was extracted so both backends
+  call one implementation. Postgres `ts_rank` was the obvious alternative
+  and is a different algorithm; it would have moved bm25 and hybrid and
+  made the migration unattributable. This works only because BM25
+  statistics here were always computed over the candidate set - one
+  patient's chunks - and never over the global corpus.
+
+### What it costs: latency, and not the kind worth reporting
+
+| path, p50 | FAISS (local file) | pgvector (Neon, Singapore) |
+| --- | --- | --- |
+| `bm25` | 4.4 ms | 74.5 ms |
+| `dense_filtered` | 16.6 ms | 84.8 ms |
+| `hybrid_rrf` | 20.5 ms | 159.3 ms |
+
+Read that as a measurement of **distance, not of pgvector**. This is a
+laptop in India querying a database in `ap-southeast-1` across the public
+internet; in the deployment these numbers are meant to inform, the API and
+the database sit in the same region. The honest figure cannot be taken
+until the API is actually deployed, and `Still to measure` says so.
+
+What the table does establish is the shape: roughly one network round trip
+per retrieval path, and `hybrid_rrf` paying two because it runs dense and
+lexical in sequence. That is worth knowing - it is a reason to run the two
+halves concurrently - and it is visible here precisely because the latency
+is dominated by the round trip.
+
+### Two bugs, both in the harness, both looking like a broken store
+
+The first pgvector run scored **0.0% on every path**. The store was fine.
+
+**The eval asked the index who owns a report.** `_patient_report_ids` read
+`faiss_metadata.npy`, which is correct only by accident - it happens to be
+where FAISS keeps things. Under pgvector that file is empty, so every
+patient resolved to zero reports, every filtered path got an explicit empty
+allow-list (which correctly means "this user owns nothing"), and the whole
+table read zero. Ownership in the app is a `user_id` filter against
+Postgres; it has nothing to do with where vectors live, and the harness now
+takes it from the corpus.
+
+The tell was `copilot_path_before`, the one path that does not filter,
+sitting at its usual 1.2%. A genuinely broken vector store does not score
+exactly right on one path and exactly zero on the rest.
+
+**Indexing pgvector deleted the FAISS index.** `stage_index` unlinks the
+index files before a rebuild. Under pgvector it unlinked them and then
+wrote only to Postgres, so the FAISS files were gone and nothing replaced
+them. The damage surfaced much later, as a FAISS run scoring 0.0% across
+the board with no apparent cause - the second false alarm of the same
+afternoon. It now clears only the backend being built.
+
+Both are fixed with regression tests (`backend/tests/test_eval_ownership.py`).
+The lesson is the same in both: a measurement harness that reaches into
+storage internals stops measuring the thing it names as soon as the storage
+changes.
+
+### Verification
+
+The FAISS numbers were re-run *after* the harness changes and compared field
+by field against the committed `2026-12-10_gatecheck.json`: no drift outside
+latency. Without that, "pgvector matches FAISS" would only have meant the
+two agreed with each other after I had edited the thing measuring both.
+
+All 7 retrieval gate checks pass on the pgvector run, including
+`over-fetch loses nothing against an exhaustive scan` at gap +0.000 - fed by
+a new oracle that ranks the patient's chunks in numpy rather than with
+`ORDER BY embedding <-> ...`, so it is independent of the query it checks.
+
 ## ONNX embeddings: the same vectors, without 1.4 GB of torch
 
 **Shipped**, as the default, behind `EMBEDDING_BACKEND`. `fastembed` runs
@@ -657,3 +768,15 @@ gate's numbers with no change to this project. See the note in
   `tu-016` cholesterol miss, or did the model never read that far?
 - **A second model on the tool-use set.** One model at 95.8% says little
   about whether the descriptions or the model are carrying it.
+- **Retrieval latency from inside the deployment.** The pgvector figures
+  above are a laptop-to-Singapore round trip and say nothing useful about
+  production, where the API and database share a region. Re-measure once
+  the API is deployed; until then there is no honest latency number for
+  the pgvector path.
+- **An HNSW index**, measured against the exact scan the table above
+  records. Exactness is what makes the migration verifiable; approximate
+  search is a separate trade worth making deliberately, at a corpus size
+  where 1,606 chunks is no longer the whole story.
+- **Running dense and lexical concurrently.** `hybrid_rrf` costs two round
+  trips because it runs them in sequence, which barely showed on a local
+  file and is most of its latency against a remote database.

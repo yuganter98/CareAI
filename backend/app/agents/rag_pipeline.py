@@ -32,6 +32,17 @@ _embedding_model = None
 _model_lock = threading.Lock()
 
 
+def _use_pgvector() -> bool:
+    """Whether retrieval reads and writes Postgres instead of local files.
+
+    Read per call rather than captured at import, so a test or the eval
+    harness can flip it without reimporting this module - which matters
+    because the whole point of keeping both backends is running the same
+    questions through each and comparing.
+    """
+    from app.core.config import settings
+    return str(getattr(settings, "VECTOR_BACKEND", "faiss")).lower() == "pgvector"
+
 class _FastEmbedAdapter:
     """fastembed, wearing the `.encode(list) -> ndarray` shape callers use.
 
@@ -229,6 +240,15 @@ def embed_and_store(report_id: str, content):
         for c in chunks
     ]
 
+    if _use_pgvector():
+        from app.agents import pgvector_store
+        pgvector_store.ensure_schema()
+        pgvector_store.store_chunks(metadata, embeddings)
+        logger.info(
+            f"Successfully embedded {len(chunks)} contextual chunks "
+            f"into pgvector for report_id: {report_id}")
+        return
+
     with _index_lock:
         _remove_report_vectors_unlocked(str(report_id))
 
@@ -259,7 +279,14 @@ def _remove_report_vectors_unlocked(report_id: str) -> int:
 
 
 def delete_report_vectors(report_id: str) -> int:
-    """Remove a report's chunks from the FAISS index. Returns how many were removed."""
+    """Remove a report's chunks from the index. Returns how many were removed."""
+    if _use_pgvector():
+        from app.agents import pgvector_store
+        removed = pgvector_store.delete_report_vectors(str(report_id))
+        if removed:
+            logger.info(f"Removed {removed} pgvector chunks for report_id: {report_id}")
+        return removed
+
     with _index_lock:
         removed = _remove_report_vectors_unlocked(str(report_id))
     if removed:
@@ -303,6 +330,11 @@ def search_similar_chunks(query: str, top_k: int = 3, filter_report_id: str = No
     allowed = _allowed_report_ids(filter_report_id, filter_report_ids)
     if allowed is not None and not allowed:
         return []
+
+    if _use_pgvector():
+        from app.agents import pgvector_store
+        return pgvector_store.search_similar_chunks(
+            query, top_k=top_k, allowed=allowed)
 
     with _index_lock:
         index = init_faiss_index()
@@ -369,11 +401,37 @@ def bm25_search(query: str, top_k: int = 5, filter_report_id: str = None,
     if allowed is not None and not allowed:
         return []
 
+    if _use_pgvector():
+        from app.agents import pgvector_store
+        return pgvector_store.bm25_search(query, top_k=top_k, allowed=allowed,
+                                          k1=k1, b=b)
+
     with _index_lock:
         metadata = load_metadata()
 
     corpus = [m for m in metadata
               if allowed is None or str(m.get("report_id")) in allowed]
+    return rank_bm25(corpus, query, top_k=top_k, k1=k1, b=b)
+
+
+def rank_bm25(corpus, query: str, top_k: int = 5,
+              k1: float = 1.5, b: float = 0.75):
+    """BM25 over an already-selected candidate set.
+
+    Split out of `bm25_search` so the FAISS and pgvector backends rank with
+    the same code rather than with two implementations that are meant to
+    agree. The storage layer decides *which* chunks are candidates; this
+    decides their order, and nothing about it depends on where they came
+    from.
+
+    That split is also what makes the pgvector migration measurable as a
+    no-op. The statistics here - document frequency, average length - are
+    computed over the candidate set, which is one patient's chunks, never
+    the whole corpus. So fetching those same chunks from Postgres instead of
+    from a local file changes the input to this function not at all, and the
+    eval's bm25 and hybrid numbers have to come out identical. If they move,
+    something is wrong with the fetch, not with the ranking.
+    """
     if not corpus:
         return []
 

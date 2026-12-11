@@ -83,3 +83,15 @@ mcp==2.3.0
 # 8.x ships R5 at the top level and R4B under fhir.resources.R4B; there is no
 # R4 package, and R4B is identical to R4 for Observation and Bundle.
 fhir.resources==8.4.0
+
+# pgvector retrieval backend (app/agents/pgvector_store.py), used when
+# VECTOR_BACKEND=pgvector. The default is still faiss, so a fresh clone and
+# the CI retrieval gate need no database.
+#
+# psycopg is the sync driver: every retrieval function is synchronous
+# because every caller is, and the app's asyncpg engine cannot serve them.
+# It already arrived as a dependency of langgraph-checkpoint-postgres;
+# pinning it here makes that reliance explicit rather than transitive.
+pgvector==0.5.1
+psycopg[binary]==3.3.6
+psycopg-pool==3.3.4

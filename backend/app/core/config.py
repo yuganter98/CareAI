@@ -19,6 +19,23 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int
     REFRESH_TOKEN_EXPIRE_DAYS: int
     
+    # Retrieval index: "faiss" keeps the index in two local files next to
+    # the process; "pgvector" keeps it in Postgres.
+    #
+    # The default stays faiss on purpose. A fresh clone and the CI retrieval
+    # gate both run with no database at all - the blocking job is
+    # `--stages index,retrieval,fhir` on a runner with no Postgres - so a
+    # hard switch here would break the gate that proves this migration
+    # changed nothing. Production sets VECTOR_BACKEND=pgvector, because a
+    # local file does not survive a container restart on Cloud Run or
+    # Render. See app/agents/pgvector_store.py.
+    VECTOR_BACKEND: str = "faiss"
+
+    # Optional override for the retrieval connection. Left empty, the store
+    # derives a psycopg DSN from DATABASE_URL; set this to point retrieval
+    # at a different host from the app's own database.
+    PGVECTOR_DSN: str = ""
+
     # Which runtime produces embeddings. "fastembed" is ONNX; the
     # alternative, "sentence-transformers", is the original torch stack.
     #

@@ -110,6 +110,21 @@ def stratified(rows: Sequence[dict], key: str, limit: int) -> List[dict]:
 
 # ── Stage: index ────────────────────────────────────────────────────────
 
+def _indexed_chunk_count() -> int:
+    """How many chunks the configured backend holds.
+
+    Backend-aware for the same reason as _patient_report_ids: reading the
+    FAISS metadata file reported 0 under pgvector, next to 803 indexed
+    reports, which is a confusing way to say "I looked in the wrong place".
+    """
+    from app.agents.rag_pipeline import _use_pgvector, load_metadata
+
+    if _use_pgvector():
+        from app.agents import pgvector_store
+        return pgvector_store.count_chunks()
+    return len(load_metadata())
+
+
 def stage_index(data_dir: Path, reports: Sequence[dict], verbose: bool) -> dict:
     """
     Build a FAISS index over the corpus, keyed on the synthetic report ids.
@@ -121,9 +136,22 @@ def stage_index(data_dir: Path, reports: Sequence[dict], verbose: bool) -> dict:
     from app.agents.extractor import extract_report_pages
     from app.agents.rag_pipeline import embed_and_store
 
-    # Read through the module so the paths main() set are the ones used
-    for path in (rag.FAISS_INDEX_PATH, rag.METADATA_PATH):
-        Path(path).unlink(missing_ok=True)
+    # Start from empty so a rebuild cannot inherit a previous run's vectors.
+    #
+    # Only the backend actually in use is cleared. Wiping the FAISS files
+    # during a pgvector build destroys an index this run is not going to
+    # replace, and the damage shows up later as a FAISS run scoring 0.0%
+    # across the board with nothing to explain it. (It did. That is why this
+    # is a conditional and not two unlinks.)
+    if rag._use_pgvector():
+        from app.agents import pgvector_store
+        pgvector_store.ensure_schema()
+        for report in reports:
+            pgvector_store.delete_report_vectors(str(report["report_id"]))
+    else:
+        # Read through the module so the paths main() set are the ones used
+        for path in (rag.FAISS_INDEX_PATH, rag.METADATA_PATH):
+            Path(path).unlink(missing_ok=True)
 
     started = time.monotonic()
     indexed = failed = 0
@@ -139,14 +167,32 @@ def stage_index(data_dir: Path, reports: Sequence[dict], verbose: bool) -> dict:
         if verbose and i % 100 == 0:
             print(f"  indexed {i}/{len(reports)}")
 
-    from app.agents.rag_pipeline import init_faiss_index, load_metadata
     return {
         "reports_indexed": indexed,
         "reports_failed": failed,
-        "vectors": init_faiss_index().ntotal,
-        "chunks": len(load_metadata()),
+        "vectors": _indexed_vector_count(),
+        "chunks": _indexed_chunk_count(),
+        "backend": "pgvector" if rag._use_pgvector() else "faiss",
         "seconds": round(time.monotonic() - started, 1),
     }
+
+
+def _indexed_vector_count() -> int:
+    """How many vectors the configured backend holds.
+
+    Was `init_faiss_index().ntotal` unconditionally, which under pgvector
+    reads a FAISS file this run never wrote - empty at best, and a hard
+    RuntimeError from faiss if anything else happens to be at that path.
+    One row per chunk here, so it agrees with _indexed_chunk_count; they
+    are kept separate because that is only true while every chunk is
+    embedded exactly once.
+    """
+    from app.agents.rag_pipeline import _use_pgvector, init_faiss_index
+
+    if _use_pgvector():
+        from app.agents import pgvector_store
+        return pgvector_store.count_chunks()
+    return init_faiss_index().ntotal
 
 
 # ── Stage: retrieval ────────────────────────────────────────────────────
@@ -175,7 +221,11 @@ def _retrieve_patient_filtered(question: str, patient_id: str, k: int) -> List[s
     target, measured now so the gain from pgvector is not guesswork.
     """
     import numpy as np
-    from app.agents.rag_pipeline import get_embedding_model, init_faiss_index, load_metadata
+    from app.agents.rag_pipeline import (get_embedding_model, init_faiss_index,
+                                         load_metadata, _use_pgvector)
+
+    if _use_pgvector():
+        return _patient_filtered_pgvector(question, patient_id, k)
 
     index = init_faiss_index()
     meta = load_metadata()
@@ -197,16 +247,72 @@ def _retrieve_patient_filtered(question: str, patient_id: str, k: int) -> List[s
     return out
 
 
-def _patient_report_ids(patient_id: str) -> List[str]:
-    """Every report id belonging to one patient, read from the live index.
+def _patient_filtered_pgvector(question: str, patient_id: str, k: int) -> List[str]:
+    """The same oracle against Postgres: an exhaustive scan done in Python.
 
-    The corpus names reports '<patient>-R<nn>', so this is what the app gets
-    from its own ownership query, without needing a database here.
+    This deliberately does *not* use `ORDER BY embedding <-> ...`. The point
+    of this path is to be an independent answer to "what should the nearest
+    k of this patient's chunks be?", so that `dense_filtered` - which does
+    use that SQL - has something to be checked against. An oracle built from
+    the query it is checking would agree with it by construction and catch
+    nothing: not a wrong distance operator, not a bad vector cast, not an
+    off-by-one in the limit.
+
+    So the embeddings come back over the wire and numpy does the ranking,
+    exactly as the FAISS branch above ranks with faiss and then filters.
     """
-    from app.agents.rag_pipeline import load_metadata
+    import numpy as np
+    from app.agents import pgvector_store
+    from app.agents.rag_pipeline import get_embedding_model
 
-    return sorted({str(m["report_id"]) for m in load_metadata()
-                   if str(m["report_id"]).startswith(patient_id)})
+    allowed = set(_patient_report_ids(patient_id))
+    rows = pgvector_store.fetch_all_for_reports(allowed)
+    if not rows:
+        return []
+
+    query = np.array(get_embedding_model().encode([question])[0], dtype="float32")
+    matrix = np.array([r["embedding"] for r in rows], dtype="float32")
+    # Squared L2, to match faiss.IndexFlatL2 and so the FAISS branch.
+    distances = ((matrix - query) ** 2).sum(axis=1)
+
+    order = np.argsort(distances, kind="stable")
+    return [_page_key(rows[i]) for i in order[:k]]
+
+
+# Every report id in the corpus, set from the test set before the retrieval
+# stage runs. See _patient_report_ids for why this is not read off the index.
+_CORPUS_REPORT_IDS: List[str] = []
+
+
+def set_corpus_report_ids(rows: Sequence[dict]) -> None:
+    global _CORPUS_REPORT_IDS
+    _CORPUS_REPORT_IDS = sorted({str(r["report_id"]) for r in rows})
+
+
+def _patient_report_ids(patient_id: str) -> List[str]:
+    """Every report id belonging to one patient.
+
+    Taken from the test set, not from the search index. That distinction
+    looks academic and is not: this function stands in for the app's
+    ownership query, which in the app is a `user_id` filter against
+    Postgres and has nothing to do with where the vectors live.
+
+    Reading it off the FAISS metadata file worked only because FAISS kept
+    that file. Under VECTOR_BACKEND=pgvector the file is empty, so every
+    patient owned nothing, every filtered path was handed an explicit empty
+    allow-list, and the whole retrieval table scored 0.0% - which looked
+    like a broken vector store and was really the harness asking the wrong
+    component who owns what.
+
+    Falls back to the index when the corpus has not been set, so calling
+    this module's helpers directly still works.
+    """
+    ids = _CORPUS_REPORT_IDS
+    if not ids:
+        from app.agents.rag_pipeline import load_metadata
+        ids = [str(m["report_id"]) for m in load_metadata()]
+
+    return sorted({i for i in ids if i.startswith(patient_id)})
 
 
 def _retrieve_dense_filtered(question: str, patient_id: str, k: int) -> List[str]:
@@ -1064,6 +1170,10 @@ def main() -> None:
             "tool_use_v1": len(read_jsonl(args.testsets / "tool_use_v1.jsonl")),
         },
     }
+
+    # Ownership comes from the corpus, never from whichever index happens to
+    # be configured. Set before any stage runs.
+    set_corpus_report_ids(extraction_rows)
 
     if "index" in stages:
         to_index = extraction_rows if args.index_limit <= 0 else extraction_rows[:args.index_limit]
