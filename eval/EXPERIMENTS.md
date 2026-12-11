@@ -708,6 +708,29 @@ Verified separately, because it is the claim the footprint rests on:
 importing the entire API and running a real encode pulls in **no** torch,
 sentence-transformers or transformers module at all.
 
+### Both switches at once, which is what actually ships
+
+`VECTOR_BACKEND` and `EMBEDDING_BACKEND` were each verified against the
+baseline separately, and that is not the same as verifying the pair. The
+deployment runs **pgvector storage with fastembed embeddings**, a
+combination neither experiment exercised.
+
+So it was run: corpus re-indexed into Postgres with ONNX embeddings, all 80
+questions re-scored. **120 quality fields, zero differences at 1e-12**
+against the original sentence-transformers/FAISS baseline, and all 7
+retrieval gate checks pass
+(`eval/results/2026-12-11_pgvector-onnx.json`).
+
+Worth checking rather than assuming, because the two interact in one place:
+the vectors already in Postgres were written by sentence-transformers and
+are now queried by fastembed. That only works because the two agree to
+1.7e-07 - had they not, this is where it would have shown, as gradually
+worse retrieval rather than as an error.
+
+Indexing took 282.5s against 499.3s for the first pgvector run, which is
+the per-report `ensure_schema` round trip being cached rather than anything
+about embeddings. Still network-dominated, still not a production figure.
+
 ### What is not measured here
 
 **The Docker image was not built.** Every size above is site-packages on
