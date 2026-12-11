@@ -30,16 +30,13 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
-      # Tests mock the LLM, DB and embedding model, so the heavy
-      # sentence-transformers/torch stack is skipped to keep CI fast.
-      #
-      # torch is stripped by name now that it is pinned explicitly in
-      # requirements.txt. It used to arrive only as a transitive dependency of
-      # sentence-transformers, so removing that one line was enough; a direct
-      # pin would otherwise pull ~800MB into the fast test job.
+      # This step used to strip sentence-transformers and torch out of
+      # requirements.txt by name, to keep ~800MB of wheels out of the fast
+      # test job. Neither is a dependency any more - embeddings run on
+      # onnxruntime via fastembed, which is ~69MB - so the whole file can
+      # just be installed. If a heavyweight dependency ever returns, strip
+      # it here again rather than leaving CI to download it every run.
       - name: Install dependencies
-        run: |
-          grep -vE '^(sentence-transformers|torch)' requirements.txt > requirements-ci.txt
-          pip install -r requirements-ci.txt pytest pytest-asyncio httpx
+        run: pip install -r requirements.txt pytest pytest-asyncio httpx
       - name: Run pytest
         run: python -m pytest -q

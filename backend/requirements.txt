@@ -18,8 +18,8 @@ pytesseract
 Pillow
 openai
 
-# Pinned, unlike the rest of this file, because these three decide the
-# retrieval numbers the CI gate blocks on.
+# Pinned, unlike the rest of this file, because these decide the retrieval
+# numbers the CI gate blocks on.
 #
 # They were unpinned, and CI quietly installed sentence-transformers 6.3.0
 # against the 5.1.1 every measurement in eval/ was taken on. Recall@5 came
@@ -35,8 +35,22 @@ openai
 # Upgrading is then a deliberate change: bump these, re-run the eval, and
 # move the floors in eval/gate.toml in the same commit. eval/EXPERIMENTS.md
 # records what 6.3.0 appears to be worth.
-sentence-transformers==5.1.1
-torch==2.8.0
+#
+# The same argument applies to fastembed, and is why it is pinned too: it
+# chooses which ONNX export to download, so a release of it can move the
+# gate's numbers without a line of this project changing.
+# sentence-transformers and torch were here. They are deliberately not any
+# more: the ONNX runtime below produces the same vectors from the same
+# model, and the torch stack cost ~1.4 GB of site-packages, ~30s of cold
+# start and ~446 MB resident - which does not fit Render Free's 512 MB with
+# FastAPI and the app still to pay for. Measured in eval/EXPERIMENTS.md.
+#
+# EMBEDDING_BACKEND=sentence-transformers still works and is how the two are
+# compared, but it now needs an explicit
+#   pip install sentence-transformers==5.1.1 torch==2.8.0
+# Leaving them installed "just in case" would keep the whole 1.4 GB in the
+# image to run code nothing selects.
+fastembed==0.9.1
 faiss-cpu==1.13.2
 apscheduler
 

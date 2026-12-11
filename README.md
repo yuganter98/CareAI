@@ -187,12 +187,34 @@ Example response:
 
 ## 🔍 RAG Pipeline
 
-* Embeddings: `all-MiniLM-L6-v2`
+* Embeddings: `all-MiniLM-L6-v2` via **ONNX (`fastembed`)** — `EMBEDDING_BACKEND`
 * Vector store: FAISS
 * Chunking: 500 words + overlap
 * Per-report filtering
 
 👉 Enables **accurate, context-aware answers**
+
+### Why ONNX rather than torch
+
+The same model, the same vectors — cosine **1.0** against
+`sentence-transformers`, max elementwise difference 1.7e-07, and **120
+retrieval quality fields identical to 1e-12** over the full corpus. What
+changes is only what it costs to run:
+
+| | sentence-transformers | fastembed |
+| --- | --- | --- |
+| installed footprint | ~1511 MB | ~69 MB |
+| cold start before first request | ~30.5 s | ~3.1 s |
+| resident memory for the model | 446 MB | 214 MB |
+
+That memory figure is the point: Render Free gives a container 512 MB in
+total, so the torch stack could not have run there at all. Details and
+caveats in [eval/EXPERIMENTS.md](eval/EXPERIMENTS.md).
+
+`sentence-transformers` is no longer a dependency, so comparing the two
+needs `pip install sentence-transformers==5.1.1 torch==2.8.0` first —
+keeping it installed would leave the 1.4 GB in the image to support a
+backend nothing selects.
 
 ---
 
