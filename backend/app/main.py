@@ -34,10 +34,56 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+# Rate limiting. The handler is registered for slowapi's own exception so a
+# tripped limit returns 429 with a Retry-After instead of a 500.
+from slowapi.errors import RateLimitExceeded
+from app.core.rate_limit import limiter, rate_limit_handler
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_handler)
+
+
+def _checked_origins() -> list[str]:
+    """ALLOWED_ORIGINS, refusing the combination that silently breaks login.
+
+    `allow_credentials=True` with `allow_origins=["*"]` is not a permissive
+    setting, it is a broken one: the CORS spec forbids returning
+    `Access-Control-Allow-Origin: *` on a credentialed request, so Starlette
+    omits the header and *every* logged-in cross-origin call fails. The
+    symptom is an opaque browser error with a healthy-looking server, which
+    is a bad afternoon to hand someone. Fail at startup and say why.
+    """
+    origins = [o.strip() for o in settings.ALLOWED_ORIGINS if o and o.strip()]
+
+    if "*" in origins:
+        raise RuntimeError(
+            "ALLOWED_ORIGINS contains '*', which cannot be combined with "
+            "credentialed requests - the browser rejects the response and "
+            "every authenticated call fails. List the frontend origins "
+            "explicitly, e.g. https://careai.vercel.app"
+        )
+    if not origins:
+        raise RuntimeError(
+            "ALLOWED_ORIGINS is empty, so no browser origin can call this "
+            "API. Set it to the frontend's origin."
+        )
+    if settings.ENVIRONMENT == "production":
+        insecure = [o for o in origins if o.startswith("http://")]
+        if insecure:
+            # Not fatal: a plain-HTTP origin is legitimate in a private
+            # network. But with a Secure cookie it cannot work, so it is
+            # worth a line in the logs rather than silence.
+            logger.warning(
+                "ALLOWED_ORIGINS has plain-HTTP origin(s) in production: %s. "
+                "The auth cookie is Secure, so these cannot authenticate.",
+                insecure)
+    return origins
+
+
 # CORS setup for frontend integrations
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.ALLOWED_ORIGINS,
+    allow_origins=_checked_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Accept", "Authorization"],

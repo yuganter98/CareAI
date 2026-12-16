@@ -189,7 +189,7 @@ Example response:
 
 ## 🔍 RAG Pipeline
 
-* Embeddings: `all-MiniLM-L6-v2`
+* Embeddings: `all-MiniLM-L6-v2` via **ONNX (`fastembed`)** — `EMBEDDING_BACKEND`
 * Vector store: **FAISS (local files) or pgvector (Postgres)** — `VECTOR_BACKEND`
 * Lexical: BM25, fused with dense results by Reciprocal Rank Fusion
 * Chunking: 500 words + overlap, page-bounded
@@ -219,6 +219,28 @@ ranked by the very same function, not a `ts_rank` rewrite. See
 
 One thing genuinely improves: ownership becomes a `WHERE` clause on the same
 scan, so the FAISS path's widening over-fetch loop disappears.
+
+### Why ONNX rather than torch
+
+The same model, the same vectors — cosine **1.0** against
+`sentence-transformers`, max elementwise difference 1.7e-07, and **120
+retrieval quality fields identical to 1e-12** over the full corpus. What
+changes is only what it costs to run:
+
+| | sentence-transformers | fastembed |
+| --- | --- | --- |
+| installed footprint | ~1511 MB | ~69 MB |
+| cold start before first request | ~30.5 s | ~3.1 s |
+| resident memory for the model | 446 MB | 214 MB |
+
+That memory figure is the point: Render Free gives a container 512 MB in
+total, so the torch stack could not have run there at all. Details and
+caveats in [eval/EXPERIMENTS.md](eval/EXPERIMENTS.md).
+
+`sentence-transformers` is no longer a dependency, so comparing the two
+needs `pip install sentence-transformers==5.1.1 torch==2.8.0` first —
+keeping it installed would leave the 1.4 GB in the image to support a
+backend nothing selects.
 
 ---
 
@@ -262,6 +284,9 @@ Emergency        Completed   210ms
 | Auth       | JWT in httpOnly cookies |
 | WebSockets | Cookie-authenticated handshake + report ownership check |
 | Data access | Every report-scoped endpoint enforces ownership |
+| Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`) |
+| CORS       | Explicit origin allowlist; a wildcard is **refused at startup** |
+| Rate limits | Per-caller, on login, register, upload and every LLM endpoint |
 | Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`); bytes deleted once extracted |
 | CORS       | Restricted origins      |
 | Validation | Pydantic                |
@@ -292,6 +317,22 @@ believe arrived.
 Rows created before this change keep their path and are backfilled the first
 time they are processed, if the file is still there. Where it isn't, the API
 says the report must be re-uploaded rather than returning a 500.
+
+### Deployment notes
+
+Three settings decide whether this works once the frontend and API are on
+different domains:
+
+| Setting | Why |
+| --- | --- |
+| `COOKIE_SAMESITE` | Blank derives it: `Lax` locally, `None`+`Secure` in production. Vercel and Cloud Run are different registrable domains, so a `Lax` cookie is simply **never sent** to the API and login appears to do nothing. |
+| `ALLOWED_ORIGINS` | Must list the frontend explicitly. `*` is refused at startup — with credentials the browser rejects the response, so it breaks every authenticated call rather than loosening anything. |
+| `TRUST_PROXY_HEADERS` | On behind a load balancer, so rate limits see the real client. Off locally, because trusting `X-Forwarded-For` with nothing in front lets any caller claim any IP and bypass the limits. |
+
+Rate-limit counters are **in-memory**, so each instance enforces its own
+copy — N instances means N× each limit, and a scale-to-zero restart forgets
+them. Fine at portfolio traffic; switching `storage_uri` to Redis is the
+fix when it isn't.
 
 ---
 

@@ -647,6 +647,115 @@ All 7 retrieval gate checks pass on the pgvector run, including
 a new oracle that ranks the patient's chunks in numpy rather than with
 `ORDER BY embedding <-> ...`, so it is independent of the query it checks.
 
+## ONNX embeddings: the same vectors, without 1.4 GB of torch
+
+**Shipped**, as the default, behind `EMBEDDING_BACKEND`. `fastembed` runs
+the same all-MiniLM-L6-v2 through onnxruntime instead of
+`sentence-transformers` through torch.
+
+The plan files this under "the image shrinks and cold starts drop", which
+undersells it. The torch stack holds **~446 MB resident for the embedding
+model alone**. Render Free gives the whole container 512 MB. The fallback
+host in the Week 7 table was not a fallback at all until this changed.
+
+### First: are the vectors the same?
+
+Everything else is irrelevant if they are not. Both backends, same texts:
+
+| | |
+| --- | --- |
+| cosine(sentence-transformers, fastembed) | **1.0** on every text |
+| max elementwise difference | **1.7e-07** (float32 rounding) |
+| vector norms | 1.0 on both - already L2-normalised |
+| document ranking for a query | identical |
+
+Then the whole retrieval suite, re-indexed from scratch with fastembed and
+compared field by field against the committed sentence-transformers
+baseline:
+
+**120 quality fields, zero differences at 1e-12.** Recall@5, MRR@10,
+nDCG@10, every per-type split, the held-out set. All 7 retrieval gate
+checks pass.
+
+### What it buys
+
+Installed footprint, measured as actual directory sizes in site-packages:
+
+| | |
+| --- | --- |
+| removed: torch, sentence-transformers, transformers, safetensors, sympy, networkx, regex | **1510.8 MB** |
+| added: fastembed, onnxruntime, tokenizers, pillow, mmh3, py-rust-stemmers, loguru | **68.5 MB** |
+| **net** | **-1442 MB** |
+
+Cold start and memory, three runs each in separate processes, warm
+filesystem cache:
+
+| | sentence-transformers | fastembed |
+| --- | --- | --- |
+| `import` | 26.2 - 26.6 s | 2.87 - 2.93 s |
+| model load | 4.13 - 4.23 s | 0.22 - 0.23 s |
+| **total before first request** | **~30.5 s** | **~3.1 s** |
+| resident memory for the model | **446 MB** | **214 MB** |
+| encode 64 texts, warm | 0.185 - 0.190 s | 0.143 - 0.160 s |
+
+Indexing the whole corpus went 110.8s to 83.2s, but that figure includes
+PDF extraction and is not a clean embedding measurement; the 64-text
+micro-benchmark above is. Per-query retrieval latency is unchanged within
+noise, as expected - one short string through either runtime is not where
+the time goes.
+
+Verified separately, because it is the claim the footprint rests on:
+importing the entire API and running a real encode pulls in **no** torch,
+sentence-transformers or transformers module at all.
+
+### Both switches at once, which is what actually ships
+
+`VECTOR_BACKEND` and `EMBEDDING_BACKEND` were each verified against the
+baseline separately, and that is not the same as verifying the pair. The
+deployment runs **pgvector storage with fastembed embeddings**, a
+combination neither experiment exercised.
+
+So it was run: corpus re-indexed into Postgres with ONNX embeddings, all 80
+questions re-scored. **120 quality fields, zero differences at 1e-12**
+against the original sentence-transformers/FAISS baseline, and all 7
+retrieval gate checks pass
+(`eval/results/2026-12-11_pgvector-onnx.json`).
+
+Worth checking rather than assuming, because the two interact in one place:
+the vectors already in Postgres were written by sentence-transformers and
+are now queried by fastembed. That only works because the two agree to
+1.7e-07 - had they not, this is where it would have shown, as gradually
+worse retrieval rather than as an error.
+
+Indexing took 282.5s against 499.3s for the first pgvector run, which is
+the per-report `ensure_schema` round trip being cached rather than anything
+about embeddings. Still network-dominated, still not a production figure.
+
+### What is not measured here
+
+**The Docker image was not built.** Every size above is site-packages on
+this machine. A built image also carries the base layer, apt packages and
+the wheels' own overhead, so the saving will not be exactly 1.44 GB - it is
+the right order and the wrong decimal place. Worth re-measuring on the
+first real build, along with whether `libgl1` in the Dockerfile was only
+ever there for the torch stack.
+
+### Why sentence-transformers is removed rather than kept as a fallback
+
+Keeping it installed "just in case" would leave the entire 1.4 GB in the
+image to support a backend nothing selects - which is the whole cost this
+change exists to remove. So it is out of `requirements.txt` and the code
+path stays: `EMBEDDING_BACKEND=sentence-transformers` works after an
+explicit `pip install sentence-transformers==5.1.1 torch==2.8.0`, and that
+is how the two were compared above. Selecting it without installing it
+raises an error that says so rather than looking like a broken environment.
+
+`fastembed` is pinned for the same reason the previous stack was: it
+chooses which ONNX export to download, so a release of it can move the
+gate's numbers with no change to this project. See the note in
+`requirements.txt` about sentence-transformers 6.3.0 moving Recall@5 by
+2.5pp unnoticed.
+
 ---
 
 ## Still to measure
@@ -661,6 +770,13 @@ a new oracle that ranks the patient's chunks in numpy rather than with
   should be judged on latency and on the index scaling past 1,606 chunks.
 - **A refusal threshold.** 10 unanswerable questions are in `golden_v1` and
   nothing currently declines to answer them.
+- **The Docker image, actually built.** The 1.44 GB above is site-packages,
+  not an image. Measure `docker build` before and after, and check whether
+  `libgl1` is still needed once torch is gone.
+- **Cold start on the deployment itself.** 30.5s to 3.1s was measured on a
+  laptop. What matters is time-to-first-request on Cloud Run or Render
+  after a scale-to-zero, which is the number the free tier makes you care
+  about.
 - **FHIR conformance, independently.** The 100% pass rate above is CareAI's
   own validator agreeing with CareAI's own exporter. One run of the official
   HL7 `validator_cli` over an exported bundle would turn it into a real
