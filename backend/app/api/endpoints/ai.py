@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from pydantic import BaseModel
@@ -8,6 +8,8 @@ import uuid
 from app.api.deps import get_current_user, get_owned_report
 from app.core.disclaimer import attach_disclaimer, with_disclaimer
 from app.db.session import get_db
+from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.db.models import User, Report
 from app.agents.extractor import extract_report_pages, join_pages
 from app.agents.rag_pipeline import embed_and_store
@@ -23,7 +25,9 @@ class QueryRequest(BaseModel):
     question: str
 
 @router.post("/analyze-report", response_model=Dict[str, Any])
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_analyze_report(
+    request: Request,
     payload: AnalyzeRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -63,7 +67,9 @@ async def api_analyze_report(
 
 
 @router.post("/query-report")
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_query_report(
+    request: Request,
     payload: QueryRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -77,7 +83,9 @@ async def api_query_report(
         raise HTTPException(status_code=500, detail=f"AI RAG Query failed: {e}")
 
 @router.get("/health-insights")
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_health_insights(
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -97,7 +105,9 @@ async def api_health_insights(
 # ========================================================
 
 @router.post("/process-report", response_model=Dict[str, Any])
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_process_report(
+    request: Request,
     payload: AnalyzeRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -151,7 +161,9 @@ async def api_process_report(
 
 
 @router.post("/agent-query")
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_agent_query(
+    request: Request,
     payload: QueryRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -180,7 +192,9 @@ class ExplainRequest(BaseModel):
     question: str   # e.g. "Why was my risk level High?"
 
 @router.post("/explain")
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_explain(
+    request: Request,
     payload: ExplainRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -218,7 +232,9 @@ class CopilotRequest(BaseModel):
     history: Optional[List[CopilotMessage]] = None
 
 @router.post("/copilot-chat")
+@limiter.limit(settings.RATE_LIMIT_LLM)
 async def api_copilot_chat(
+    request: Request,
     payload: CopilotRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),

@@ -261,12 +261,29 @@ Emergency        Completed   210ms
 | WebSockets | Cookie-authenticated handshake + report ownership check |
 | Data access | Every report-scoped endpoint enforces ownership |
 | Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`) |
-| CORS       | Restricted origins      |
+| CORS       | Explicit origin allowlist; a wildcard is **refused at startup** |
+| Rate limits | Per-caller, on login, register, upload and every LLM endpoint |
 | Validation | Pydantic                |
 | Passwords  | bcrypt                  |
 | Secrets    | `.env` + `.gitignore`   |
 
 Deleting a report also removes its stored file and its FAISS vectors, so it no longer appears in RAG or Copilot answers.
+
+### Deployment notes
+
+Three settings decide whether this works once the frontend and API are on
+different domains:
+
+| Setting | Why |
+| --- | --- |
+| `COOKIE_SAMESITE` | Blank derives it: `Lax` locally, `None`+`Secure` in production. Vercel and Cloud Run are different registrable domains, so a `Lax` cookie is simply **never sent** to the API and login appears to do nothing. |
+| `ALLOWED_ORIGINS` | Must list the frontend explicitly. `*` is refused at startup — with credentials the browser rejects the response, so it breaks every authenticated call rather than loosening anything. |
+| `TRUST_PROXY_HEADERS` | On behind a load balancer, so rate limits see the real client. Off locally, because trusting `X-Forwarded-For` with nothing in front lets any caller claim any IP and bypass the limits. |
+
+Rate-limit counters are **in-memory**, so each instance enforces its own
+copy — N instances means N× each limit, and a scale-to-zero restart forgets
+them. Fine at portfolio traffic; switching `storage_uri` to Redis is the
+fix when it isn't.
 
 ---
 

@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -9,6 +9,8 @@ import uuid
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
+from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.db.models import User, Report
 from app.schemas.report import ReportResponse
 from app.services.upload import detect_file_type, remove_stored_file, save_upload_file
@@ -17,8 +19,12 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# Uploads cost disk, extraction and eventually LLM calls, so this is the
+# cheapest place to stop one account spending the whole budget.
 @router.post("/upload", response_model=ReportResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit(settings.RATE_LIMIT_UPLOAD)
 async def upload_report(
+    request: Request,
     file: UploadFile = File(...),
     # Kept for backwards compatibility with older clients; the server now
     # derives the type from the validated file extension instead of trusting it.

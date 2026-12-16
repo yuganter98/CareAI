@@ -81,3 +81,9 @@ fhir.resources==8.4.0
 pgvector==0.5.1
 psycopg[binary]==3.3.6
 psycopg-pool==3.3.4
+
+# Per-caller rate limiting on login, uploads and the LLM endpoints
+# (app/core/rate_limit.py). Counters are in-memory, so each instance
+# enforces its own copy of every limit - acceptable at portfolio traffic,
+# and a one-line change to storage_uri when it is not.
+slowapi==0.1.10
