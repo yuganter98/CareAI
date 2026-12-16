@@ -81,3 +81,25 @@ async def async_client():
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         yield client
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    """Give every test a fresh rate-limit budget.
+
+    The limiter's counters live in memory for the whole process, so without
+    this a test's requests are spent against limits an earlier test already
+    consumed - and the suite starts failing on *ordering* rather than on
+    behaviour, which is a miserable thing to debug.
+
+    Resetting rather than disabling is deliberate: the tests then run
+    against the same limiter configuration that ships, so a mistake in the
+    limits themselves still shows up here.
+    """
+    from app.core.rate_limit import limiter
+    try:
+        limiter.reset()
+    except Exception:
+        # Never let a limiter detail fail an unrelated test.
+        pass
+    yield

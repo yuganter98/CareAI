@@ -5,7 +5,36 @@ class Settings(BaseSettings):
     VERSION: str = "1.0.0"
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = "development"  # "production" in prod
+
+    # Exactly which origins may call this API with credentials. A wildcard
+    # is refused at startup rather than accepted: the CORS spec forbids
+    # `Access-Control-Allow-Origin: *` together with credentials, so "*"
+    # here would not loosen the policy, it would silently break every
+    # logged-in request. See app/main.py.
     ALLOWED_ORIGINS: list[str] = ["http://localhost:3000"]
+
+    # The frontend and the API sit on different domains in the deployment
+    # (Vercel and Cloud Run), so the login cookie needs SameSite=None to be
+    # sent at all - and SameSite=None is only honoured on a Secure cookie,
+    # which is why this follows ENVIRONMENT rather than being independent.
+    # Locally there is no HTTPS, so Lax is both correct and the only option
+    # that works. Set this to "lax" in production only if the frontend and
+    # API end up on the same parent domain.
+    COOKIE_SAMESITE: str = ""   # "" means: derive from ENVIRONMENT
+
+    # Set when the API runs behind a load balancer that overwrites
+    # X-Forwarded-For (Cloud Run, Render, any reverse proxy you control).
+    # Off by default: trusting that header with nothing in front lets any
+    # caller claim any IP and walk straight past the rate limits.
+    TRUST_PROXY_HEADERS: bool = False
+
+    # Rate limits, as slowapi strings. Login is per IP because there is no
+    # user yet; the rest key on the user id when there is one.
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_LOGIN: str = "10/minute"
+    RATE_LIMIT_REGISTER: str = "5/minute"
+    RATE_LIMIT_UPLOAD: str = "30/hour"
+    RATE_LIMIT_LLM: str = "60/hour"
     
     POSTGRES_USER: str
     POSTGRES_PASSWORD: str
