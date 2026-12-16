@@ -6,6 +6,21 @@ import io
 import pytest
 from unittest.mock import patch, AsyncMock
 
+@pytest.fixture(autouse=True)
+def stub_extraction():
+    """Upload now extracts the document before committing the row.
+
+    These tests cover upload validation and duplicate handling, and their
+    fixtures are byte stubs with a valid signature and no document
+    structure - so real extraction rejects them with 422, correctly, and
+    every assertion below would then be about the wrong response. Stubbing
+    it keeps each test on its own subject; extraction has its own tests in
+    test_upload_durability.py.
+    """
+    with patch("app.api.endpoints.reports.extract_pages",
+               return_value=[{"page": 1, "text": "stub page text"}]):
+        yield
+
 from app.main import app
 from app.api.deps import get_current_user
 from app.db.session import get_db
@@ -71,7 +86,8 @@ class TestReportUpload:
     async def test_authenticated_user_can_upload_pdf(self, async_client, mock_user):
         """
         An authenticated user posting a PDF file should get a 201 response
-        with the correct file_type and file_url from the saved path.
+        with the correct file_type, and the extracted text stored rather
+        than a path to a file that will not survive a restart.
         """
         mock_db = make_mock_db()
 
@@ -101,7 +117,12 @@ class TestReportUpload:
             assert response.status_code == 201
             body = response.json()
             assert body["file_type"] == "pdf"
-            assert body["file_url"] == "uploads/fake_report.pdf"
+            # No path any more: the text is extracted during the upload and
+            # the bytes are deleted, because a path written on one instance
+            # is not readable from the next.
+            assert body["file_url"] is None
+            assert body["page_count"] == 1
+            assert body["extracted_at"] is not None
         finally:
             app.dependency_overrides.clear()
 

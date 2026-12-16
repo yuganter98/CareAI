@@ -1,5 +1,6 @@
 from sqlalchemy import (Column, String, Float, DateTime, ForeignKey,
-                        UniqueConstraint)
+                        Integer, UniqueConstraint)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 import uuid
@@ -38,8 +39,40 @@ class Report(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
-    file_url = Column(String, nullable=False)
+    # Where the uploaded bytes were written, and NULL once they have been
+    # extracted and deleted - which is the normal state for anything
+    # uploaded after extraction moved into the upload request.
+    #
+    # Nullable, where it used to be NOT NULL, because the file is scratch
+    # space rather than storage. On Cloud Run and Render the filesystem is
+    # ephemeral and not shared between instances, so a path written by one
+    # request is not readable by the next: it may land on another instance,
+    # or after a scale-to-zero restart. Keeping the path and re-reading it
+    # later is exactly the bug this column's nullability records.
+    file_url = Column(String, nullable=True)
     file_type = Column(String, nullable=False)
+
+    # The extracted document, page by page:
+    #   [{"page": 1, "text": "..."}, {"page": 2, "text": "..."}]
+    #
+    # This is the durable copy. Everything downstream - chunking, citations,
+    # metric extraction, the agent graph - reads it from here rather than
+    # from disk, so processing a report no longer depends on which instance
+    # served the upload.
+    #
+    # JSONB rather than two columns of text: the page boundaries are what
+    # page-level citations are built on, and flattening them to one string
+    # would throw away the thing that makes a citation checkable. The joined
+    # text is derived with join_pages() rather than stored beside it, so
+    # there is one source of truth and no way for the two to disagree.
+    pages = Column(JSONB, nullable=True)
+
+    # When extraction ran. NULL means it has not - a row from before this
+    # change, which app/api/endpoints/ai.py backfills on first use.
+    extracted_at = Column(DateTime, nullable=True)
+
+    # Page count, denormalised so a listing does not have to load the text.
+    page_count = Column(Integer, nullable=True)
     # SHA-256 of the uploaded bytes, so re-uploading the same file returns the
     # existing report instead of paying for extraction and analysis again.
     #

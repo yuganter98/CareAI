@@ -14,6 +14,21 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+@pytest.fixture(autouse=True)
+def stub_extraction():
+    """Upload now extracts the document before committing the row.
+
+    These tests cover upload validation and duplicate handling, and their
+    fixtures are byte stubs with a valid signature and no document
+    structure - so real extraction rejects them with 422, correctly, and
+    every assertion below would then be about the wrong response. Stubbing
+    it keeps each test on its own subject; extraction has its own tests in
+    test_upload_durability.py.
+    """
+    with patch("app.api.endpoints.reports.extract_pages",
+               return_value=[{"page": 1, "text": "stub page text"}]):
+        yield
+
 from app.main import app
 from app.api.deps import get_current_user
 from app.core.security import create_access_token
@@ -168,7 +183,13 @@ class TestUploadValidation:
         assert resp.status_code == 201
         body = resp.json()
         assert body["file_type"] == "image"
-        assert body["file_url"].endswith(".png")
+        # file_url used to be asserted here, to show the stored path took its
+        # extension from the real type rather than the client's claim. There
+        # is no stored path now: the upload is extracted and the bytes are
+        # deleted, so the detected type is the whole of the invariant - and
+        # the file not being left behind is the new half worth pinning.
+        assert body["file_url"] is None
+        assert list(tmp_path.iterdir()) == [], "the upload should not be kept"
 
 
 # ── Deletion cleanup ────────────────────────────────────────────

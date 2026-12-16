@@ -10,8 +10,9 @@ from app.core.disclaimer import attach_disclaimer, with_disclaimer
 from app.db.session import get_db
 from app.core.config import settings
 from app.core.rate_limit import limiter
+from app.services.extraction import (ExtractionFailed, page_text,
+                                     pages_for_report)
 from app.db.models import User, Report
-from app.agents.extractor import extract_report_pages, join_pages
 from app.agents.rag_pipeline import embed_and_store
 from app.agents.report_analyzer import analyze_report, query_report
 
@@ -35,12 +36,16 @@ async def api_analyze_report(
     report = await get_owned_report(db, payload.report_id, current_user)
     report_uuid = report.id
         
-    # 2. Extract Document Text via Fast PyMuPDF/Tesseract Engine
+    # 2. The report's text, from the database. Re-reading the uploaded file
+    # here is what broke on an ephemeral host: this request can run on a
+    # different instance from the upload, where that file never existed.
     try:
-        pages = extract_report_pages(report.file_url, file_type=report.file_type)
-        extracted_text = join_pages(pages)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to extract document text: {e}")
+        pages = await pages_for_report(db, report)
+        extracted_text = page_text(pages)
+    except ExtractionFailed as e:
+        # 422 rather than 500: nothing failed, the text is genuinely not
+        # available, and the message says what to do about it.
+        raise HTTPException(status_code=422, detail=str(e))
         
     # 3. Store text embeddings silently inside Local FAISS DB
     try:
@@ -121,12 +126,16 @@ async def api_process_report(
     report = await get_owned_report(db, payload.report_id, current_user)
     report_uuid = report.id
         
-    # 2. Extract Document Physics
+    # 2. The report's text, from the database. Re-reading the uploaded file
+    # here is what broke on an ephemeral host: this request can run on a
+    # different instance from the upload, where that file never existed.
     try:
-        pages = extract_report_pages(report.file_url, file_type=report.file_type)
-        extracted_text = join_pages(pages)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Extraction core failed: {e}")
+        pages = await pages_for_report(db, report)
+        extracted_text = page_text(pages)
+    except ExtractionFailed as e:
+        # 422 rather than 500: nothing failed, the text is genuinely not
+        # available, and the message says what to do about it.
+        raise HTTPException(status_code=422, detail=str(e))
         
     # 3. Store FAISS vector graph
     try:
