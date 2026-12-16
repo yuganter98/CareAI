@@ -54,9 +54,11 @@ Users can:
 ```text
 Upload Report (PDF/Image)
         ↓
-Text Extraction (PyMuPDF + Tesseract OCR)
+Text Extraction (PyMuPDF + Tesseract OCR)  ← inside the upload request
         ↓
-RAG Indexing (Sentence Transformers → FAISS)
+Pages stored in PostgreSQL, uploaded file deleted
+        ↓
+RAG Indexing (MiniLM via ONNX → FAISS or pgvector)
         ↓
 LLM Planner decides which agents to run
         ↓
@@ -260,13 +262,36 @@ Emergency        Completed   210ms
 | Auth       | JWT in httpOnly cookies |
 | WebSockets | Cookie-authenticated handshake + report ownership check |
 | Data access | Every report-scoped endpoint enforces ownership |
-| Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`) |
+| Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`); bytes deleted once extracted |
 | CORS       | Restricted origins      |
 | Validation | Pydantic                |
 | Passwords  | bcrypt                  |
 | Secrets    | `.env` + `.gitignore`   |
 
-Deleting a report also removes its stored file and its FAISS vectors, so it no longer appears in RAG or Copilot answers.
+Deleting a report also removes its stored file and its vectors, so it no longer appears in RAG or Copilot answers.
+
+### Uploads are extracted, not stored
+
+Text extraction happens **inside the upload request**, the pages are written
+to Postgres, and the uploaded bytes are deleted.
+
+This is not a storage optimisation. Extraction used to run later, in
+`POST /ai/process-report`, which re-read the file by path — and on Cloud Run
+or Render that request can land on a **different instance**, or on the same
+one after a scale-to-zero restart, where the file was never written. A
+report that uploaded perfectly would fail to process with
+`500 Extraction core failed`. The text is the durable artifact; the file is
+scratch space.
+
+It costs nothing in total time — the work moved rather than appeared, and
+the client used to call `process-report` immediately afterwards anyway. It
+also means an unreadable file is rejected with a **422 while the user is
+still looking at the upload**, instead of failing later on a report they
+believe arrived.
+
+Rows created before this change keep their path and are backfilled the first
+time they are processed, if the file is still there. Where it isn't, the API
+says the report must be re-uploaded rather than returning a 500.
 
 ---
 

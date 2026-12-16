@@ -23,6 +23,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+@pytest.fixture(autouse=True)
+def stub_extraction():
+    """Upload now extracts the document before committing the row.
+
+    These tests cover upload validation and duplicate handling, and their
+    fixtures are byte stubs with a valid signature and no document
+    structure - so real extraction rejects them with 422, correctly, and
+    every assertion below would then be about the wrong response. Stubbing
+    it keeps each test on its own subject; extraction has its own tests in
+    test_upload_durability.py.
+    """
+    with patch("app.api.endpoints.reports.extract_pages",
+               return_value=[{"page": 1, "text": "stub page text"}]):
+        yield
+
 from app.db.models import Report
 from app.main import app
 from app.api.deps import get_current_user

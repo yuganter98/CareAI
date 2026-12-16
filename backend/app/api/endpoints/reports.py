@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status
 from sqlalchemy.exc import IntegrityError
@@ -9,6 +10,7 @@ import uuid
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
+from app.services.extraction import ExtractionFailed, extract_pages
 from app.db.models import User, Report
 from app.schemas.report import ReportResponse
 from app.services.upload import detect_file_type, remove_stored_file, save_upload_file
@@ -48,12 +50,37 @@ async def upload_report(
                     current_user.id, duplicate.id)
         return duplicate
 
+    # Extract now, while the file is certainly here.
+    #
+    # It used to be extracted later, by /ai/process-report, which re-read
+    # this path in a separate request. On an ephemeral, multi-instance host
+    # that request can land somewhere the file never existed, so a report
+    # that uploaded cleanly fails to process with nothing to point at. The
+    # text is the durable artifact; the file is scratch space.
+    try:
+        pages = extract_pages(file_path, detected_type)
+    except ExtractionFailed as exc:
+        remove_stored_file(file_path)
+        # 422, not 500: the request was well-formed and the file was
+        # accepted, it just holds nothing we can read. The user can act on
+        # that - 500 invites them to retry the same file forever.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Could not read this report: {exc}",
+        )
+
     # Save record metadata to PostgreSQL database
     report = Report(
         user_id=current_user.id,
-        file_url=file_path,
+        # No path: the bytes are deleted below, and a path to a file that is
+        # not there is worse than nothing - it is what made the old failure
+        # look like a disk problem instead of a design one.
+        file_url=None,
         file_type=detected_type,
         content_sha256=content_hash,
+        pages=pages,
+        page_count=len(pages),
+        extracted_at=datetime.utcnow(),
     )
     db.add(report)
     try:
@@ -75,6 +102,11 @@ async def upload_report(
             raise
         return duplicate
     await db.refresh(report)
+
+    # The text is committed, so the bytes have no further use. Deleting
+    # them is also the storage plan: the free tier has no durable disk, and
+    # keeping originals would need object storage that nothing here needs.
+    remove_stored_file(file_path)
 
     return report
 
