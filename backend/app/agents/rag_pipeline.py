@@ -16,14 +16,18 @@ METADATA_PATH = "faiss_metadata.npy"  # to store mapping of index -> chunk text/
 CHUNK_SIZE = 500
 OVERLAP = 50
 EMBEDDING_DIM = 384
+
+# The same weights under two names: sentence-transformers' hub id, and the
+# ONNX export of it that fastembed downloads (Qdrant/all-MiniLM-L6-v2-onnx).
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
+ONNX_EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
 # The index and its parallel metadata file must always change together;
 # this lock keeps concurrent uploads/deletes from interleaving their writes.
 _index_lock = threading.Lock()
 
-# The SentenceTransformer model (and torch) is loaded on first use rather than
-# at import time, so the API boots fast and tests never download the model.
+# The embedding model is loaded on first use rather than at import time, so
+# the API boots fast and tests never download the model.
 _embedding_model = None
 _model_lock = threading.Lock()
 
@@ -39,21 +43,95 @@ def _use_pgvector() -> bool:
     from app.core.config import settings
     return str(getattr(settings, "VECTOR_BACKEND", "faiss")).lower() == "pgvector"
 
+class _FastEmbedAdapter:
+    """fastembed, wearing the `.encode(list) -> ndarray` shape callers use.
+
+    sentence-transformers' `encode` takes a list and returns an (n, 384)
+    array; fastembed's `embed` returns a generator of 1-D arrays. Adapting
+    here rather than at the three call sites means the swap is invisible to
+    everything downstream - and, more to the point, that the eval compares
+    two embedding backends rather than two code paths.
+    """
+
+    def __init__(self, model):
+        self._model = model
+
+    def encode(self, texts):
+        return np.asarray(list(self._model.embed(list(texts))), dtype="float32")
+
+
+def _use_onnx_embeddings() -> bool:
+    """Whether embeddings come from fastembed's ONNX runtime.
+
+    Read per call, so a test or the eval can switch backends without
+    reimporting - the same reason `_use_pgvector` is written this way.
+    """
+    from app.core.config import settings
+    backend = str(getattr(settings, "EMBEDDING_BACKEND", "fastembed")).lower()
+    return backend in ("fastembed", "onnx")
+
 
 def get_embedding_model():
-    """Return the shared embedding model, loading it on first call."""
+    """Return the shared embedding model, loading it on first call.
+
+    Two backends, the same weights. all-MiniLM-L6-v2 either way, 384
+    dimensions, L2-normalised, and measured as numerically equivalent:
+    cosine 1.0 and a maximum elementwise difference of 1.7e-07, which is
+    float32 rounding. See eval/EXPERIMENTS.md.
+
+    fastembed is the default because the torch stack is not affordable in a
+    container: it is ~1.4 GB of site-packages, ~30s of cold start before
+    the first request can be served, and ~446 MB resident for the model
+    alone - which does not fit in Render Free's 512 MB at all, with FastAPI
+    and the app still to pay for. The ONNX runtime is ~69 MB, ~3s and
+    ~214 MB.
+
+    sentence-transformers is kept as an option, not a dependency. It is no
+    longer in requirements.txt, so selecting it needs an explicit
+    `pip install sentence-transformers torch` - otherwise the 1.4 GB this
+    change removes would still be in the image, sitting unused.
+    """
     global _embedding_model
     if _embedding_model is None:
         with _model_lock:
             if _embedding_model is None:
-                try:
-                    from sentence_transformers import SentenceTransformer
-                    # All-MiniLM-L6-v2 is fast and creates 384-dim embeddings (no API key needed)
-                    _embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME)
-                except Exception as e:
-                    logger.error(f"Failed to load sentence_transformers model: {e}")
-                    raise RuntimeError("Embedding model is not loaded correctly.") from e
+                _embedding_model = _load_embedding_model()
     return _embedding_model
+
+
+def _load_embedding_model():
+    if _use_onnx_embeddings():
+        try:
+            from fastembed import TextEmbedding
+            return _FastEmbedAdapter(TextEmbedding(ONNX_EMBEDDING_MODEL_NAME))
+        except Exception as e:
+            logger.error(f"Failed to load the fastembed model: {e}")
+            raise RuntimeError("Embedding model is not loaded correctly.") from e
+
+    try:
+        from sentence_transformers import SentenceTransformer
+        return SentenceTransformer(EMBEDDING_MODEL_NAME)
+    except ImportError as e:
+        # Worth its own message: this is not a broken install, it is a
+        # backend that was deliberately unpinned.
+        logger.error("EMBEDDING_BACKEND=sentence-transformers needs packages "
+                     "that are no longer in requirements.txt: %s", e)
+        raise RuntimeError(
+            "sentence-transformers is not installed. It was removed from "
+            "requirements.txt when fastembed became the default; install it "
+            "with `pip install sentence-transformers torch` to use this "
+            "backend, or set EMBEDDING_BACKEND=fastembed."
+        ) from e
+    except Exception as e:
+        logger.error(f"Failed to load sentence_transformers model: {e}")
+        raise RuntimeError("Embedding model is not loaded correctly.") from e
+
+
+def reset_embedding_model() -> None:
+    """Drop the cached model, so a backend switch takes effect."""
+    global _embedding_model
+    with _model_lock:
+        _embedding_model = None
 
 
 def init_faiss_index():

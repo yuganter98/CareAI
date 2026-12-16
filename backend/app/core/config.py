@@ -36,6 +36,18 @@ class Settings(BaseSettings):
     # at a different host from the app's own database.
     PGVECTOR_DSN: str = ""
 
+    # Which runtime produces embeddings. "fastembed" is ONNX; the
+    # alternative, "sentence-transformers", is the original torch stack.
+    #
+    # Same model and the same numbers either way - all-MiniLM-L6-v2, 384
+    # dimensions, measured at cosine 1.0 against each other. The difference
+    # is operational: the torch stack is ~1.4 GB of site-packages, ~30s of
+    # cold start and ~446 MB resident, none of which fits a free container.
+    #
+    # sentence-transformers is no longer in requirements.txt, so choosing it
+    # needs `pip install sentence-transformers torch` first.
+    EMBEDDING_BACKEND: str = "fastembed"
+
     # Storage
     UPLOAD_DIR: str = "./uploads"
     MAX_UPLOAD_SIZE_MB: int = 10
