@@ -36,17 +36,18 @@ class Settings(BaseSettings):
     RATE_LIMIT_UPLOAD: str = "30/hour"
     RATE_LIMIT_LLM: str = "60/hour"
     
-    POSTGRES_USER: str
-    POSTGRES_PASSWORD: str
-    POSTGRES_SERVER: str
-    POSTGRES_PORT: int
-    POSTGRES_DB: str
+    # The app connects with DATABASE_URL alone. There used to be a
+    # POSTGRES_USER / PASSWORD / SERVER / PORT / DB set beside it, declared
+    # without defaults and therefore required to boot, that nothing ever
+    # read - every caller that needed the app to import, the test suite and
+    # the eval harness included, had to invent five values to get past the
+    # check. Deleting them cut the settings a deployment must supply from
+    # ten to four.
     DATABASE_URL: str
     
     SECRET_KEY: str
     ALGORITHM: str
     ACCESS_TOKEN_EXPIRE_MINUTES: int
-    REFRESH_TOKEN_EXPIRE_DAYS: int
     
     # Retrieval index: "faiss" keeps the index in two local files next to
     # the process; "pgvector" keeps it in Postgres.
