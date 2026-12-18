@@ -1024,10 +1024,7 @@ class TestItActuallyServes:
         env.update({
             "DATABASE_URL": "postgresql+asyncpg://eval:eval@localhost:5432/eval",
             "SECRET_KEY": "test-only", "ALGORITHM": "HS256",
-            "ACCESS_TOKEN_EXPIRE_MINUTES": "30", "REFRESH_TOKEN_EXPIRE_DAYS": "7",
-            "POSTGRES_USER": "e", "POSTGRES_PASSWORD": "e",
-            "POSTGRES_SERVER": "localhost", "POSTGRES_PORT": "5432",
-            "POSTGRES_DB": "e",
+            "ACCESS_TOKEN_EXPIRE_MINUTES": "30",
         })
         # No token: the call below must come back as a structured error, not
         # as a dead server.
