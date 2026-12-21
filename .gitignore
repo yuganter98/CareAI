@@ -63,3 +63,7 @@ eval/data/
 # Stray FAISS index if the harness is run from the repo root
 faiss_index.bin
 faiss_metadata.npy
+
+# Vercel CLI link and the VERCEL_OIDC_TOKEN it pulls.
+# .env patterns are already covered at the top of this file.
+.vercel

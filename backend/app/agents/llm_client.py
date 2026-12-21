@@ -41,15 +41,32 @@ async def complete(**kwargs):
     surface as an unexplained "Unknown" analysis - and an analysis that failed
     scores like one that defended itself. If this warning appears, raise
     LLM_MAX_TOKENS; do not treat the fallback as a result.
+
+    A reasoning model spends the same budget invisibly. It emits its thinking
+    into a separate channel that `message.content` does not include, so the
+    limit can be reached with the content still empty: a reply that is not
+    truncated but absent, and a fallback with nothing in the log to explain
+    it. That is a model that cannot be used at this budget rather than a
+    limit to nudge, so the counts below say where the tokens actually went,
+    and an empty reply is logged as an error - the caller has no reply to
+    parse and *will* fall back, which "likely" understates.
     """
     kwargs.setdefault("max_tokens", settings.LLM_MAX_TOKENS)
     response = await llm.chat.completions.create(**kwargs)
     try:
         if response.choices[0].finish_reason == "length":
-            logger.warning(
-                "LLM reply hit the %s-token limit and was truncated; the "
-                "caller will likely fail to parse it. Raise LLM_MAX_TOKENS.",
-                kwargs["max_tokens"])
+            content = response.choices[0].message.content or ""
+            details = getattr(response.usage, "completion_tokens_details", None)
+            reasoning = getattr(details, "reasoning_tokens", None) or 0
+            log = logger.error if not content else logger.warning
+            log("LLM reply hit the %s-token limit: %s content chars, %s "
+                "reasoning tokens. %s", kwargs["max_tokens"], len(content),
+                reasoning,
+                "The reply is empty, so the caller will fall back - this "
+                "model spent the whole budget reasoning. Use a model that "
+                "answers within it, or raise LLM_MAX_TOKENS." if not content
+                else "The caller will likely fail to parse it. Raise "
+                     "LLM_MAX_TOKENS.")
     except (AttributeError, IndexError, TypeError):
         pass
     return response
