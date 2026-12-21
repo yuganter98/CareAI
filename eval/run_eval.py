@@ -56,11 +56,9 @@ if _env_file.exists():
 # Placeholders so importing the app does not require a provisioned .env.
 # Only the LLM settings below are actually used by these stages.
 for _key, _value in {
-    "POSTGRES_USER": "eval", "POSTGRES_PASSWORD": "eval", "POSTGRES_SERVER": "localhost",
-    "POSTGRES_PORT": "5432", "POSTGRES_DB": "eval",
     "DATABASE_URL": "postgresql+asyncpg://eval:eval@localhost:5432/eval",
     "SECRET_KEY": "eval-only-not-a-real-key", "ALGORITHM": "HS256",
-    "ACCESS_TOKEN_EXPIRE_MINUTES": "30", "REFRESH_TOKEN_EXPIRE_DAYS": "7",
+    "ACCESS_TOKEN_EXPIRE_MINUTES": "30",
 }.items():
     os.environ.setdefault(_key, _value)
 
