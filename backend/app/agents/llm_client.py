@@ -52,6 +52,13 @@ async def complete(**kwargs):
     parse and *will* fall back, which "likely" understates.
     """
     kwargs.setdefault("max_tokens", settings.LLM_MAX_TOKENS)
+    if settings.LLM_DISABLE_REASONING:
+        # OpenRouter's extension to the OpenAI schema, so it rides in
+        # extra_body rather than as a named argument. Merged, not assigned:
+        # a caller that sent its own extra_body keeps it.
+        extra = dict(kwargs.get("extra_body") or {})
+        extra.setdefault("reasoning", {"enabled": False})
+        kwargs["extra_body"] = extra
     response = await llm.chat.completions.create(**kwargs)
     try:
         if response.choices[0].finish_reason == "length":

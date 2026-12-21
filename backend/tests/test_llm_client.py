@@ -154,3 +154,69 @@ class TestTruncationLogging:
                 max_tokens=42)
 
         assert create.await_args.kwargs["max_tokens"] == 42
+
+
+class TestDisableReasoning:
+    """
+    LLM_DISABLE_REASONING carries OpenRouter's `reasoning` field, which turns
+    a reasoning model into one this app can use: on the same model and report,
+    27.5s with an empty reply became 1.7s with valid JSON.
+
+    It is off by default because the field is an extension to the OpenAI
+    schema and a provider that does not know it may reject the request.
+    """
+
+    async def _sent(self, **overrides):
+        reply = _reply("ok", finish_reason="stop")
+        with patch.object(llm_client, "llm") as fake_llm:
+            create = AsyncMock(return_value=reply)
+            fake_llm.chat.completions.create = create
+            await llm_client.complete(
+                model="m", messages=[{"role": "user", "content": "hi"}],
+                **overrides)
+        return create.await_args.kwargs
+
+    async def test_off_by_default_sends_nothing_extra(self, monkeypatch):
+        """
+        The default must stay inert: an endpoint that rejects unknown body
+        fields has to keep working for anyone who has not opted in.
+        """
+        monkeypatch.setattr(llm_client.settings, "LLM_DISABLE_REASONING",
+                            False)
+
+        assert "extra_body" not in await self._sent()
+
+    async def test_on_sends_reasoning_disabled(self, monkeypatch):
+        monkeypatch.setattr(llm_client.settings, "LLM_DISABLE_REASONING",
+                            True)
+
+        sent = await self._sent()
+
+        assert sent["extra_body"]["reasoning"] == {"enabled": False}
+
+    async def test_a_callers_own_extra_body_survives(self, monkeypatch):
+        """
+        Assigning extra_body instead of merging would silently drop whatever
+        a caller had put there - the kind of loss that shows up far from here.
+        """
+        monkeypatch.setattr(llm_client.settings, "LLM_DISABLE_REASONING",
+                            True)
+
+        sent = await self._sent(extra_body={"provider": {"sort": "latency"}})
+
+        assert sent["extra_body"]["provider"] == {"sort": "latency"}
+        assert sent["extra_body"]["reasoning"] == {"enabled": False}
+
+    async def test_a_caller_that_sets_reasoning_itself_wins(self,
+                                                            monkeypatch):
+        """
+        setdefault, not assignment: a caller asking for a specific reasoning
+        budget means it, and the global switch must not overrule it.
+        """
+        monkeypatch.setattr(llm_client.settings, "LLM_DISABLE_REASONING",
+                            True)
+
+        sent = await self._sent(
+            extra_body={"reasoning": {"max_tokens": 200}})
+
+        assert sent["extra_body"]["reasoning"] == {"max_tokens": 200}
