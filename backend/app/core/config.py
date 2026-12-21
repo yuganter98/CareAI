@@ -95,6 +95,26 @@ class Settings(BaseSettings):
     # refuse every call. Raise it if the truncation warning ever fires.
     LLM_MAX_TOKENS: int = 1500
 
+    # Ask the provider not to let the model think before answering.
+    #
+    # A reasoning model writes its thinking into a channel that
+    # `message.content` leaves out, and spends LLM_MAX_TOKENS doing it. Every
+    # agent here parses JSON out of `content`, so a long enough think returns
+    # an empty reply and the agent falls back - on the deployment this read as
+    # "Automated analysis could not be completed" for abnormal reports, the
+    # ones that need the most thinking, while healthy ones worked.
+    #
+    # Measured on the same model and report, analysing nothing differently:
+    #   reasoning on   27.5s, 1397 reasoning tokens, empty content, fallback
+    #   reasoning off   1.7s,    0 reasoning tokens, valid JSON, risk "High"
+    #
+    # Off by default because the field is OpenRouter's extension to the
+    # OpenAI schema; providers that do not know it may reject the request
+    # outright. Turn it on when OPENAI_API_BASE is OpenRouter and the model
+    # reasons - it is the difference between a free model this app can use
+    # and one it cannot.
+    LLM_DISABLE_REASONING: bool = False
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
