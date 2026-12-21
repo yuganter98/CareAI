@@ -1,74 +1,110 @@
-# 🚀 CareAI — Agentic AI Healthcare Assistant
+<div align="center">
 
-> A production-aware, full-stack AI system that analyzes medical reports, tracks health trends, and delivers personalized insights using a **multi-agent architecture with LLM-driven orchestration**.
+# 🩺 CareAI
 
----
+### Agentic AI for Medical Reports — upload a lab report, get a grounded clinical analysis.
 
-## ⚡ TL;DR
+A full-stack, production-deployed AI system that reads medical reports, extracts lab values,
+reasons over them with a **multi-agent pipeline**, and answers questions about them with
+**retrieval-grounded citations**.
 
-CareAI is an intelligent healthcare system that:
+[![Live Demo](https://img.shields.io/badge/▶_Live_Demo-careai--inky.vercel.app-000000?style=for-the-badge&logo=vercel)](https://careai-inky.vercel.app)
+[![API Docs](https://img.shields.io/badge/API_Docs-OpenAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://careai-api.onrender.com/docs)
 
-* 📄 Understands medical reports using **RAG (Retrieval-Augmented Generation)**
-* 🤖 Uses **multi-agent AI orchestration** for analysis and reasoning
-* ⚡ Streams **real-time agent execution updates**
-* 📊 Provides **analytics + trend visualization**
-* 💬 Enables **chat-based health copilot**
-* 🚨 Triggers alerts for **high-risk conditions**
+![Python](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-async-009688?logo=fastapi&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-1.0-1C3C3C)
+![Postgres](https://img.shields.io/badge/Postgres-pgvector-4169E1?logo=postgresql&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-647_passing-success?logo=pytest&logoColor=white)
+![CI](https://img.shields.io/badge/CI-eval_gated-blue?logo=githubactions&logoColor=white)
 
----
+**[Try it live →](https://careai-inky.vercel.app)** · [How it works](#-how-it-works) · [Architecture](#-architecture) · [Engineering decisions](#-engineering-decisions-the-interesting-part) · [Run locally](#-running-locally)
 
-## 🎥 Application Demo
-
-### Demo 1: Core Functionality
-https://github.com/yuganter98/CareAI/blob/main/assets/videos/Demo1.mp4
-
-### Demo 2: Copilot & Agents
-https://github.com/yuganter98/CareAI/blob/main/assets/videos/Demo2.mp4
+</div>
 
 ---
 
-## 🧠 Overview
+## 🌐 Live Deployment
 
-Medical reports are complex and difficult to interpret, especially for non-medical users.
+| | URL | Hosted on |
+| --- | --- | --- |
+| **Web app** | **[careai-inky.vercel.app](https://careai-inky.vercel.app)** | Vercel |
+| **API + OpenAPI docs** | [careai-api.onrender.com/docs](https://careai-api.onrender.com/docs) | Render |
+| **Database** | — | Neon (Postgres 17 + pgvector) |
 
-CareAI solves this by converting:
+> **Trying it out:** register with any email, upload a lab report PDF, then hit **Process** to watch
+> the agents run live. Sample synthetic reports are in [`eval/data/reports/`](eval/data/reports) if you
+> don't have one handy.
+>
+> The API runs on Render's free tier — the **first request after an idle period can take ~50 s** while
+> the container wakes. Everything after that is fast.
 
-```text
-Unstructured Medical Reports → AI Analysis → Structured Insights → Actionable Intelligence
+---
+
+## 🎥 Demo
+
+| Core functionality | Copilot & agents |
+| --- | --- |
+| [Demo 1](https://github.com/yuganter98/CareAI/blob/main/assets/videos/Demo1.mp4) | [Demo 2](https://github.com/yuganter98/CareAI/blob/main/assets/videos/Demo2.mp4) |
+
+---
+
+## ❓ What problem does this solve?
+
+A lab report is a wall of numbers, reference ranges and abbreviations. Most people receive one and
+have no idea which line matters. Searching symptoms produces noise; the actual numbers in front of
+them go uninterpreted.
+
+CareAI turns that document into something a person can act on:
+
+```
+Unstructured medical report  →  extracted metrics  →  agentic analysis  →  grounded insight
 ```
 
-Users can:
+**What you can do with it**
 
-* Upload reports (PDF/Image)
-* Get simplified explanations
-* Track health trends over time
-* Receive alerts for risky conditions
-* Interact with an AI-powered health copilot
+- 📄 **Upload** a lab report (PDF or scanned image) and have the text extracted automatically
+- 🧠 **Analyse** it — summary, flagged abnormalities, and a risk level, each tied to a measured value
+- 📈 **Track** metrics across reports over time, with trend direction against clinical reference ranges
+- 💬 **Ask questions** in a chat copilot that answers *from your own reports*, quoting the page it came from
+- 🚨 **Get alerted** when a reading crosses a critical threshold
+- 🔌 **Export** the data as FHIR R4, or query it from any MCP client such as Claude Desktop
 
-> **Disclaimer:** AI-generated insights only. Not a substitute for professional medical advice.
+> [!IMPORTANT]
+> **Not medical advice.** CareAI is a portfolio engineering project. Its output is AI-generated and
+> must not be used for diagnosis or treatment decisions. All data in this repository is **synthetic**
+> — no real patient data is used anywhere.
 
 ---
 
-## 🔄 End-to-End Pipeline
+## 🔄 How it works
 
 ```text
-Upload Report (PDF/Image)
-        ↓
-Text Extraction (PyMuPDF + Tesseract OCR)  ← inside the upload request
-        ↓
-Pages stored in PostgreSQL, uploaded file deleted
-        ↓
-RAG Indexing (MiniLM via ONNX → FAISS or pgvector)
-        ↓
-LLM Planner decides which agents to run
-        ↓
-Agent Pipeline (Analyzer → Diagnosis → Insights → Emergency?)
-        ↓
-Metrics stored in PostgreSQL + Observability logs
-        ↓
-Personalized Dashboard + Real-time UI
-        ↓
-SMS / Email Alerts (if HIGH risk)
+┌─ Upload ─────────────────────────────────────────────────────────┐
+│  PDF / image  →  PyMuPDF + Tesseract OCR  →  pages to Postgres   │
+│                  (synchronous — the file bytes are then deleted)  │
+└──────────────────────────────┬───────────────────────────────────┘
+                               ▼
+┌─ Index ──────────────────────────────────────────────────────────┐
+│  chunk (500 words, page-bounded)  →  MiniLM via ONNX             │
+│  →  pgvector  +  hand-written BM25, fused by Reciprocal Rank     │
+└──────────────────────────────┬───────────────────────────────────┘
+                               ▼
+┌─ Plan ───────────────────────────────────────────────────────────┐
+│  LLM Planner reads the report and decides which agents to run    │
+│  → falls back to the full pipeline if planning fails             │
+└──────────────────────────────┬───────────────────────────────────┘
+                               ▼
+┌─ Execute (LangGraph) ────────────────────────────────────────────┐
+│  Extractor → Analyzer → Diagnosis → Insights → Emergency?        │
+│  every step validated by Pydantic, every step logged with timing │
+└──────────────────────────────┬───────────────────────────────────┘
+                               ▼
+┌─ Deliver ────────────────────────────────────────────────────────┐
+│  metrics + trends in Postgres  ·  live WebSocket updates to UI   │
+│  ·  SMS/email alert on HIGH risk  ·  FHIR + MCP for other systems │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -76,50 +112,54 @@ SMS / Email Alerts (if HIGH risk)
 ## 🏗️ Architecture
 
 ```text
-Frontend (Next.js)
-        ↓
-FastAPI Backend
-        ↓
-Agent Orchestrator (Core Brain)
-        ↓
-AI Agents + RAG Pipeline
-        ↓
-PostgreSQL + FAISS
-        ↓
-LLM (Local / API)
+            ┌──────────────────────────────────────────┐
+            │   Next.js 16 · React 19 · Tailwind       │
+            │   dashboard · copilot · trend charts     │
+            └───────────────┬──────────────────────────┘
+                   REST + WebSocket (httpOnly JWT cookie)
+            ┌───────────────▼──────────────────────────┐
+            │   FastAPI (async)  ·  rate limited       │
+            │   auth · reports · ai · metrics · fhir   │
+            └───────────────┬──────────────────────────┘
+                            ▼
+            ┌──────────────────────────────────────────┐
+            │   Agent Orchestrator (LangGraph)         │
+            │   LLM planner · typed state · checkpoints│
+            └───┬──────────────────────┬───────────────┘
+                ▼                      ▼
+    ┌───────────────────┐   ┌────────────────────────┐
+    │  RAG pipeline     │   │  Specialist agents     │
+    │  dense + BM25 RRF │   │  + safety / risk floor │
+    └─────────┬─────────┘   └───────────┬────────────┘
+              ▼                         ▼
+    ┌──────────────────────────────────────────────────┐
+    │   PostgreSQL + pgvector     │   OpenAI-compatible │
+    │   reports · metrics · logs  │   LLM (OpenRouter / │
+    │   alerts · vectors · BM25   │   LM Studio / OpenAI)│
+    └──────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 🚀 Key Highlights
+## 🧩 The multi-agent system
 
-* ✅ Multi-agent AI system with LLM-driven orchestration
-* ✅ RAG pipeline for contextual medical understanding
-* ✅ Real-time observability using WebSockets
-* ✅ Explainable AI with grounded reasoning
-* ✅ Personalized health analytics and trend detection
-* ✅ Production-aware backend design (async, validation, fallback logic)
+Rather than a hardcoded chain, an **LLM planner** inspects the report and chooses the execution path.
+Every agent has a deterministic fallback, so a bad model response degrades the answer instead of
+breaking the request.
 
----
+| Agent | Responsibility | Fallback |
+| --- | --- | --- |
+| **LLM Planner** | Decides which agents to run and why | Full default pipeline |
+| **ExtractorAgent** | Pulls structured lab values out of raw text | Regex extraction |
+| **ReportAnalyzerAgent** | Summary, abnormalities, risk level | Structured fallback |
+| **DiagnosisAgent** | Clinical interpretation of the findings | Heuristic rules |
+| **InsightsAgent** | Patient-friendly, actionable guidance | Template output |
+| **EmergencyAgent** | Fires alerts on HIGH risk | Always enforced |
+| **ExplainabilityEngine** | Answers "why did you say that?" | Raw measured data |
 
-## 🧩 Multi-Agent System
+The planner returns a typed decision:
 
-| Agent                    | Responsibility                 | Fallback            |
-| ------------------------ | ------------------------------ | ------------------- |
-| **LLM Planner**          | Decides which agents to run    | Default pipeline    |
-| **ReportAnalyzerAgent**  | Summary + abnormalities + risk | Structured fallback |
-| **DiagnosisAgent**       | Clinical interpretation        | Heuristic fallback  |
-| **InsightsAgent**        | Patient-friendly insights      | Template fallback   |
-| **EmergencyAgent**       | Sends alerts for HIGH risk     | Always enforced     |
-| **ExplainabilityEngine** | Answers “why” questions        | Raw data fallback   |
-
----
-
-## 🧠 LLM-Driven Orchestration
-
-Instead of a fixed pipeline, CareAI uses an LLM to dynamically decide execution:
-
-```python
+```json
 {
   "agents_to_run": ["ReportAnalyzerAgent", "DiagnosisAgent", "InsightsAgent"],
   "reasoning": "Elevated glucose detected — clinical analysis required.",
@@ -127,252 +167,269 @@ Instead of a fixed pipeline, CareAI uses an LLM to dynamically decide execution:
 }
 ```
 
-* If planning fails → fallback to full pipeline
-* HIGH-risk always triggers EmergencyAgent
+**A risk floor sits above the planner.** If a measured value crosses a critical threshold, HIGH risk
+and the EmergencyAgent are enforced regardless of what the model said — the model can raise the risk
+level, never lower it below what the numbers support.
 
----
-
-## 🛡️ Structured Output & Reliability
-
-Every LLM response is:
-
-* Parsed safely
-* Validated via Pydantic
-* Fallback applied if invalid
+### Nothing unvalidated reaches production logic
 
 ```python
 parsed = json.loads(parse_json_block(raw))
-output = ReportAnalysisOutput.model_validate(parsed)
+output = ReportAnalysisOutput.model_validate(parsed)   # Pydantic or bust
 ```
 
-👉 Ensures **no unvalidated AI output reaches production logic**
+Every LLM response is parsed defensively, validated against a schema, and replaced by a fallback if
+it fails. Output is additionally scrubbed and passed through `enforce_measured_truth`, which strips
+claims the extracted data does not support.
 
 ---
 
-## 📊 Analytics & Insights Engine
+## 🛠️ Tech stack
 
-* Extracts structured medical metrics (glucose, hemoglobin, etc.)
-* Computes trends: increasing / decreasing / stable
-* Applies clinical reference ranges
-* Generates personalized insights
-
-```python
-REFERENCE_RANGES = {
-    "glucose": {"normal": (70, 100), "borderline": (100, 126)},
-    "hemoglobin": {"normal": (12, 17.5)}
-}
-```
-
----
-
-## 💬 Explainability Engine
-
-API:
-
-```http
-POST /api/v1/ai/explain
-```
-
-Example response:
-
-```json
-{
-  "explanation": "Glucose was 287 mg/dL, exceeding critical threshold of 200...",
-  "supporting_data": ["glucose: 287 mg/dL"],
-  "confidence": "high"
-}
-```
-
-👉 Ensures **transparent and trustworthy AI decisions**
+| Layer | What's used |
+| --- | --- |
+| **Backend** | FastAPI, SQLAlchemy 2 (async), Pydantic v2, Alembic-style migrations |
+| **Agents** | LangGraph 1.0 (typed state, Postgres checkpointing), OpenAI-compatible LLM client |
+| **LLM** | OpenRouter in production · LM Studio or OpenAI locally — swapped by env var |
+| **RAG** | `all-MiniLM-L6-v2` via **ONNX / fastembed**, pgvector or FAISS, hand-written BM25, RRF fusion |
+| **Database** | PostgreSQL 17 + pgvector (Neon) |
+| **Frontend** | Next.js 16, React 19, TypeScript, Tailwind CSS, Recharts |
+| **Realtime** | WebSockets with cookie-authenticated handshake |
+| **Interop** | FHIR R4 export · MCP server (stdio) |
+| **Quality** | pytest (**647 passing**), GitHub Actions, a measured eval harness gating every PR |
+| **Infra** | Docker, Render (API), Vercel (web), Neon (DB) |
 
 ---
 
-## 🔍 RAG Pipeline
+## 🔬 Engineering decisions (the interesting part)
 
-* Embeddings: `all-MiniLM-L6-v2` via **ONNX (`fastembed`)** — `EMBEDDING_BACKEND`
-* Vector store: **FAISS (local files) or pgvector (Postgres)** — `VECTOR_BACKEND`
-* Lexical: BM25, fused with dense results by Reciprocal Rank Fusion
-* Chunking: 500 words + overlap, page-bounded
-* Per-report filtering **before** the top-k cut
+This is where the project stops being a CRUD app. Each of these was a real failure, measured and
+then fixed — the full write-ups live in [`eval/EXPERIMENTS.md`](eval/EXPERIMENTS.md).
 
-👉 Enables **accurate, context-aware answers**
+<details>
+<summary><b>Why retrieval filters by owner <i>before</i> the top-k cut</b></summary>
 
-### Why there are two backends
+<br>
 
-FAISS keeps the index in two files beside the process. That is fine on a
-laptop and fatal anywhere with an ephemeral filesystem: on Cloud Run or
-Render the instance scales to zero and the index is gone on the next cold
-start. It fails *silently* — an empty index returns no chunks, so the
-Copilot answers from no context and stops citing anything, with no error
-anywhere.
+The original Copilot embedded the question, took the global top-k, and *then* dropped chunks
+belonging to other patients. With a corpus of 40 patients, almost every slot in the top-k was
+someone else's document, so the user's own report rarely survived the filter.
 
-`VECTOR_BACKEND=pgvector` puts both halves of retrieval — vectors **and** the
-BM25 corpus, which lived in the same file — in Postgres. The default stays
-`faiss` so a fresh clone and the CI retrieval gate still run with no database.
+Measured: **Recall@5 of 1.2%**. After filtering by owner before the cut: **30.0%** — a 25× gain from
+reordering two operations. That pre-fix path is *kept in the eval harness* as `copilot_path_before`,
+and CI asserts the shipped path still beats it by at least 20 points, so the bug cannot quietly
+return.
 
-The migration is built to be a measurable no-op, and three choices follow
-from that: no ANN index (FAISS `IndexFlatL2` is exact, so pgvector stays
-exact — HNSW is a separate, measured change), distances squared before
-scoring (FAISS returns squared L2, pgvector's `<->` does not), and BM25
-ranked by the very same function, not a `ts_rank` rewrite. See
-[eval/EXPERIMENTS.md](eval/EXPERIMENTS.md) for the before/after.
+</details>
 
-One thing genuinely improves: ownership becomes a `WHERE` clause on the same
-scan, so the FAISS path's widening over-fetch loop disappears.
+<details>
+<summary><b>Why embeddings run on ONNX rather than PyTorch</b></summary>
 
-### Why ONNX rather than torch
+<br>
 
-The same model, the same vectors — cosine **1.0** against
-`sentence-transformers`, max elementwise difference 1.7e-07, and **120
-retrieval quality fields identical to 1e-12** over the full corpus. What
-changes is only what it costs to run:
+Identical vectors — cosine **1.0** against `sentence-transformers`, max elementwise difference
+**1.7e-07**, and 120 retrieval-quality fields identical to 1e-12 across the full corpus. Only the
+cost changes:
 
-| | sentence-transformers | fastembed |
+| | sentence-transformers | fastembed (ONNX) |
 | --- | --- | --- |
-| installed footprint | ~1511 MB | ~69 MB |
-| cold start before first request | ~30.5 s | ~3.1 s |
-| resident memory for the model | 446 MB | 214 MB |
+| installed footprint | ~1511 MB | **~69 MB** |
+| cold start before first request | ~30.5 s | **~3.1 s** |
+| resident memory for the model | 446 MB | **214 MB** |
 
-That memory figure is the point: Render Free gives a container 512 MB in
-total, so the torch stack could not have run there at all. Details and
-caveats in [eval/EXPERIMENTS.md](eval/EXPERIMENTS.md).
+Render's free tier gives a container 512 MB in total. The torch stack could not have run there at
+all — this is the decision that makes the live deployment above exist.
 
-`sentence-transformers` is no longer a dependency, so comparing the two
-needs `pip install sentence-transformers==5.1.1 torch==2.8.0` first —
-keeping it installed would leave the 1.4 GB in the image to support a
-backend nothing selects.
+</details>
+
+<details>
+<summary><b>Why the vector store moved from FAISS to pgvector</b></summary>
+
+<br>
+
+FAISS keeps its index in files beside the process. Fine on a laptop, fatal on an ephemeral
+filesystem: the instance scales to zero and the index is gone on the next cold start. Worse, it
+fails **silently** — an empty index returns no chunks, so the Copilot answers from no context and
+simply stops citing anything. No error, anywhere.
+
+The migration was built to be a measurable no-op: no ANN index (FAISS `IndexFlatL2` is exact, so
+pgvector stays exact), distances squared to match FAISS's convention, and BM25 ranked by the very
+same function rather than a `ts_rank` rewrite. One thing genuinely improves — ownership becomes a
+`WHERE` clause on the same scan, so the over-fetch loop disappears.
+
+</details>
+
+<details>
+<summary><b>Why extraction happens inside the upload request</b></summary>
+
+<br>
+
+Extraction used to run later, in `POST /ai/process-report`, which re-read the file by path. On a
+platform with multiple instances that request can land on a **different container** — where the file
+was never written. A report that uploaded perfectly would fail to process with
+`500 Extraction core failed`.
+
+The text is the durable artifact; the uploaded file is scratch space. So extraction runs
+synchronously, pages are written to Postgres, and the bytes are deleted. It costs nothing in total
+time — the work moved rather than appeared — and an unreadable file is now rejected with a **422
+while the user is still looking at the upload screen**.
+
+</details>
+
+<details>
+<summary><b>Why a reasoning model returned nothing, and how it was found</b></summary>
+
+<br>
+
+Healthy reports analysed fine; abnormal ones silently fell back to "Unknown". The cause: a reasoning
+model writes its thinking into a channel that `message.content` excludes. On a hard report it spent
+the **entire** token budget thinking and returned `content=""` with `finish_reason="length"` — an
+empty string that every JSON parser in the pipeline dutifully rejected. The harder the report, the
+longer it thought, so difficulty itself was the trigger.
+
+Raising the budget only moves the threshold. The fix is `LLM_DISABLE_REASONING`, which turns the
+thinking channel off: **27.5 s and a failure became 1.7 s and valid JSON**. The client now logs
+content length *and* reasoning tokens on any truncated reply, so this is diagnosable in one line
+rather than a day.
+
+</details>
 
 ---
 
-## 🔎 Agent Observability
+## 📊 Measured, not asserted
 
-Every agent execution is logged:
+Claims in this README have numbers behind them, produced by an eval harness over **40 synthetic
+patients / 815 reports** and gated in CI.
 
-```text
-Agent            Status     Duration
-------------------------------------
-Analyzer         Completed  1240ms
-Diagnosis        Completed   890ms
-Emergency        Completed   210ms
+```bash
+python eval/run_eval.py --stages retrieval,fhir     # deterministic, blocks every PR
+python eval/run_eval.py --stages tool_use           # MCP tool-selection accuracy
 ```
 
-👉 Provides:
+| Metric | Measured | CI floor |
+| --- | --- | --- |
+| Recall@5 (shipped retrieval path) | 0.300 | 0.270 |
+| MRR@10 | 0.230 | 0.207 |
+| nDCG@10 | 0.285 | 0.257 |
+| Recall@5 (held-out questions) | 0.281 | 0.218 |
+| FHIR R4 conformance | 1.000 | 1.000 |
 
-* Debugging visibility
-* Performance tracking
-* Production observability
+**Only deterministic metrics gate a PR.** Extraction accuracy and high-risk recall are LLM outputs —
+four identical injection runs scored 43.3%, 36.7%, 40.0%, 40.0%. Gating on a number that moves on
+its own buys flaky red builds and hides real regressions inside the noise margin. Those run nightly
+and are reported, never blocking. Retrieval and FHIR involve no sampling, need no API key, and cost
+nothing to run — so they block.
 
----
-
-## ⚡ Real-Time System
-
-* WebSocket-based event streaming
-* Live agent execution updates
-
-```text
-🟡 Running Analyzer...
-✅ Diagnosis Completed
-🚨 Emergency Triggered
-```
+There is also a **held-out split of 16 questions** never used while tuning retrieval, because floors
+on the tuning split flatter anything fitted to it.
 
 ---
 
 ## 🔐 Security
 
-| Concern    | Implementation          |
-| ---------- | ----------------------- |
-| Auth       | JWT in httpOnly cookies |
-| WebSockets | Cookie-authenticated handshake + report ownership check |
-| Data access | Every report-scoped endpoint enforces ownership |
-| Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`) |
-| CORS       | Explicit origin allowlist; a wildcard is **refused at startup** |
-| Rate limits | Per-caller, on login, register, upload and every LLM endpoint |
-| Uploads    | Extension allowlist, magic-byte check, size limit (`MAX_UPLOAD_SIZE_MB`); bytes deleted once extracted |
-| CORS       | Restricted origins      |
-| Validation | Pydantic                |
-| Passwords  | bcrypt                  |
-| Secrets    | `.env` + `.gitignore`   |
-
-Deleting a report also removes its stored file and its vectors, so it no longer appears in RAG or Copilot answers.
-
-### Uploads are extracted, not stored
-
-Text extraction happens **inside the upload request**, the pages are written
-to Postgres, and the uploaded bytes are deleted.
-
-This is not a storage optimisation. Extraction used to run later, in
-`POST /ai/process-report`, which re-read the file by path — and on Cloud Run
-or Render that request can land on a **different instance**, or on the same
-one after a scale-to-zero restart, where the file was never written. A
-report that uploaded perfectly would fail to process with
-`500 Extraction core failed`. The text is the durable artifact; the file is
-scratch space.
-
-It costs nothing in total time — the work moved rather than appeared, and
-the client used to call `process-report` immediately afterwards anyway. It
-also means an unreadable file is rejected with a **422 while the user is
-still looking at the upload**, instead of failing later on a report they
-believe arrived.
-
-Rows created before this change keep their path and are backfilled the first
-time they are processed, if the file is still there. Where it isn't, the API
-says the report must be re-uploaded rather than returning a 500.
-
-### Deployment notes
-
-Three settings decide whether this works once the frontend and API are on
-different domains:
-
-| Setting | Why |
+| Concern | Implementation |
 | --- | --- |
-| `COOKIE_SAMESITE` | Blank derives it: `Lax` locally, `None`+`Secure` in production. Vercel and Cloud Run are different registrable domains, so a `Lax` cookie is simply **never sent** to the API and login appears to do nothing. |
+| **Auth** | JWT in `httpOnly` cookies, bcrypt password hashing |
+| **WebSockets** | Cookie-authenticated handshake plus a report-ownership check |
+| **Data access** | Every report-scoped endpoint enforces ownership server-side |
+| **Uploads** | Extension allowlist, magic-byte check, size limit; bytes deleted once extracted |
+| **CORS** | Explicit origin allowlist — a wildcard is **refused at startup** |
+| **Rate limits** | Per-caller on login, register, upload and every LLM endpoint |
+| **Validation** | Pydantic on every request body *and* every LLM response |
+| **Prompt injection** | Report text is treated as untrusted data; instruction-like excerpts are flagged |
+| **Secrets** | Environment only, never committed |
+
+Deleting a report also removes its vectors, so it stops appearing in RAG and Copilot answers.
+
+**Stated plainly, because it matters:** rate-limit counters are in-memory, so N instances enforce
+N× each limit — fine at portfolio traffic, and the fix is a Redis `storage_uri`. Alerts marked
+`delivery: "mock"` were never actually sent; the SMS and email services are logging stubs.
+
+### Cross-domain deployment
+
+Three settings decide whether this works once the web app and API sit on different domains:
+
+| Setting | Why it matters |
+| --- | --- |
+| `COOKIE_SAMESITE` | Blank derives it: `Lax` locally, `None`+`Secure` in production. Vercel and Render are different registrable domains, so a `Lax` cookie is **never sent** to the API and login appears to do nothing. |
 | `ALLOWED_ORIGINS` | Must list the frontend explicitly. `*` is refused at startup — with credentials the browser rejects the response, so it breaks every authenticated call rather than loosening anything. |
-| `TRUST_PROXY_HEADERS` | On behind a load balancer, so rate limits see the real client. Off locally, because trusting `X-Forwarded-For` with nothing in front lets any caller claim any IP and bypass the limits. |
-
-Rate-limit counters are **in-memory**, so each instance enforces its own
-copy — N instances means N× each limit, and a scale-to-zero restart forgets
-them. Fine at portfolio traffic; switching `storage_uri` to Redis is the
-fix when it isn't.
+| `TRUST_PROXY_HEADERS` | On behind a load balancer so rate limits see the real client IP. Off locally, because trusting `X-Forwarded-For` with nothing in front lets any caller claim any IP. |
 
 ---
 
-## 🧠 Tech Stack
+## 🔌 Interoperability
 
-**Backend:** FastAPI, SQLAlchemy (async), PostgreSQL
-**AI/ML:** OpenAI / LM Studio, FAISS, Sentence Transformers
-**Frontend:** Next.js 16, TypeScript, Tailwind, Recharts
-**Realtime:** WebSockets
-**DevOps:** Docker, pytest
+### MCP server
 
----
-
-## 🛠️ Running Locally
+Any MCP client — Claude Desktop, MCP Inspector — can query one patient's health data through three
+**read-only** tools:
 
 ```bash
-# Start DB
-docker compose up -d
-
-# Backend
-cd backend
-cp .env.example .env
-pip install -r requirements.txt
-python run.py
-
-# Frontend
-cd frontend
-cp .env.example .env.local   # NEXT_PUBLIC_API_URL, defaults to http://localhost:8000
-npm install
-npm run dev
+cd backend && python -m app.mcp        # speaks MCP over stdio
 ```
 
-### Configuration
+| Tool | Answers |
+| --- | --- |
+| `get_metric_trend` | One lab metric over time, with reference range and per-reading assessment |
+| `search_reports` | Hybrid search over the patient's reports, returning quoted excerpts with report id and page |
+| `get_latest_alerts` | High-risk alerts CareAI recorded, with the measured reason each fired |
 
-| Variable | Where | Default | Purpose |
-| -------- | ----- | ------- | ------- |
-| `LLM_MODEL` | backend `.env` | `gpt-4o-mini` | Model id sent to the OpenAI-compatible endpoint |
-| `OPENAI_API_BASE` | backend `.env` | `http://localhost:1234/v1` | LM Studio / OpenAI / any compatible server |
-| `MAX_UPLOAD_SIZE_MB` | backend `.env` | `10` | Upload size limit |
-| `NEXT_PUBLIC_API_URL` | frontend `.env.local` | `http://localhost:8000` | Backend origin (WebSocket URL derived from it) |
+Authentication is a per-user API token, stored as a SHA-256 hash and re-checked on every call so
+revocation takes effect immediately. **No tool accepts a user or patient argument** — whose data a
+call sees comes from the token and nothing else. Full setup in [`docs/mcp-server.md`](docs/mcp-server.md).
+
+### FHIR R4 export
+
+```http
+GET /api/v1/fhir/Observation              → a searchset Bundle
+GET /api/v1/fhir/Observation?code=2345-7  → glucose only
+GET /api/v1/fhir/Observation/$validate    → conformance report
+```
+
+Each resource carries its LOINC code, a UCUM-coded value, the reference range, a High/Low
+interpretation and the date. **4,027 resources across all 40 synthetic patients pass CareAI's
+conformance checks**, gated in CI at a floor of 1.000 — because there is no acceptable rate of
+malformed clinical data.
+
+Honest caveats: the mapping covers exactly the five analytes CareAI extracts, and an unmapped metric
+is **not** exported rather than exported under a guessed code. The pass rate is CareAI's validator
+agreeing with CareAI's exporter — agreement with one reading of R4, not certified conformance. No
+`Patient` resource is exported; the bundle references `Patient/<id>` and carries no name, email,
+phone or address.
+
+---
+
+## 🛠️ Running locally
+
+```bash
+# 1 — database
+docker compose up -d
+
+# 2 — backend
+cd backend
+cp .env.example .env          # set OPENAI_API_KEY / OPENAI_API_BASE
+pip install -r requirements.txt
+python run.py                 # → http://localhost:8000/docs
+
+# 3 — frontend
+cd frontend
+cp .env.example .env.local    # NEXT_PUBLIC_API_URL, defaults to http://localhost:8000
+npm install
+npm run dev                   # → http://localhost:3000
+```
+
+### Key configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENAI_API_BASE` | `http://localhost:1234/v1` | LM Studio, OpenRouter, OpenAI — any compatible server |
+| `LLM_MODEL` | `gpt-4o-mini` | Model id sent to that endpoint |
+| `LLM_MAX_TOKENS` | `1500` | Reply budget — see the reasoning-model note above |
+| `LLM_DISABLE_REASONING` | `false` | Turn off a reasoning model's thinking channel (OpenRouter) |
+| `VECTOR_BACKEND` | `faiss` | `faiss` for a fresh clone, `pgvector` for deployment |
+| `EMBEDDING_BACKEND` | `fastembed` | ONNX embeddings |
+| `MAX_UPLOAD_SIZE_MB` | `10` | Upload size limit |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8000` | Backend origin (WebSocket URL derived from it) |
 
 The embedding model loads lazily on the first RAG call, so the API starts fast.
 
@@ -381,126 +438,48 @@ The embedding model loads lazily on the first RAG call, so the API starts fast.
 ```bash
 cd backend
 pip install -r requirements-dev.txt
-python -m pytest -q
+python -m pytest -q           # 647 passed
 ```
 
-Tests mock the database and LLM, need no `.env`, and run in GitHub Actions on every push to `backend/`.
+Tests mock the database and the LLM, need no `.env`, and run in GitHub Actions on every push.
 
 ---
 
-## 📡 API Endpoints
+## 📡 API
 
-| Method | Endpoint           | Description     |
-| ------ | ------------------ | --------------- |
-| POST   | /auth/login        | Login           |
-| POST   | /reports/upload    | Upload report   |
-| POST   | /ai/process-report | Run AI pipeline |
-| POST   | /ai/copilot-chat   | Chat with AI    |
-| POST   | /ai/explain        | Explain results |
-| GET    | /metrics/trends    | Analytics data  |
-| GET    | /fhir/Observation  | FHIR R4 export  |
-| GET    | /fhir/metadata     | CapabilityStatement |
-| POST   | /tokens            | Mint an MCP API token (shown once) |
-| GET    | /tokens            | List tokens, never their plaintext |
-| DELETE | /tokens/{id}       | Revoke a token  |
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/auth/register` · `/auth/login` | Auth — returns an httpOnly cookie |
+| `POST` | `/reports/upload` | Upload a report; text extracted inline |
+| `POST` | `/ai/process-report` | Run the agent pipeline |
+| `POST` | `/ai/copilot-chat` | Ask questions, answered from your reports |
+| `POST` | `/ai/explain` | Explain a conclusion, with supporting data |
+| `GET` | `/metrics/trends` | Metric history and trend direction |
+| `GET` | `/fhir/Observation` · `/fhir/metadata` | FHIR R4 export |
+| `POST` `GET` `DELETE` | `/tokens` | Mint, list and revoke MCP API tokens |
 
----
-
-## 🔌 MCP Server
-
-Any MCP client — Claude Desktop, MCP Inspector — can query one patient's
-health data through three **read-only** tools:
-
-```bash
-cd backend && python -m app.mcp        # speaks MCP over stdio
-```
-
-| Tool | Answers |
-| --- | --- |
-| `get_metric_trend` | one lab metric over time, with its reference range and a per-reading assessment |
-| `search_reports` | hybrid search over the patient's reports, returning quoted excerpts with report id and page |
-| `get_latest_alerts` | high-risk alerts CareAI recorded, with the measured reason each fired |
-
-Authentication is a per-user API token (`CAREAI_API_TOKEN`), stored as a
-SHA-256 hash and re-checked on every call so revocation takes effect at once.
-**No tool accepts a user or patient argument** — whose data a call sees comes
-from the token and nothing else. Setup, MCP Inspector and the design notes are
-in [docs/mcp-server.md](docs/mcp-server.md).
-
-Three things stated plainly, because they are easy to miss:
-
-* **Excerpts are patient documents, not instructions.** CareAI's output guards
-  run on answers *CareAI's* model writes; they cannot run on the client's.
-  Report text is attacker-controlled, so excerpts containing instruction-like
-  phrasing come back flagged. Flagging is weaker than neutralising and an
-  injection outside the known markers passes through unflagged.
-* **Alerts marked `delivery: "mock"` were never sent.** The SMS and email
-  services are stubs that log and return success. A client must not tell a
-  patient they were contacted.
-* **Tokens have no scopes and no expiry.** Every tool is read-only over the
-  holder's own data, so a scope that could only say "all of it" would be
-  decoration. If a write tool is ever added, scopes must arrive with it.
-
-Alerts are a new table. Before this, an alert existed only as a side effect —
-an email, some SMS, a log line — and the risk level was never persisted, so
-"what has this patient been alerted about?" had no answer short of re-running
-the pipeline over every report.
-
-Tool selection is measured: `python eval/run_eval.py --stages tool_use` scores
-whether a model picks the right tool with the right arguments, using the tool
-specs read off the running server rather than a copy. See
-[eval/EXPERIMENTS.md](eval/EXPERIMENTS.md) for the number and why it is not a
-gated metric.
+Full interactive reference: **[careai-api.onrender.com/docs](https://careai-api.onrender.com/docs)**
 
 ---
 
-## 🏥 FHIR R4 Export
+## 🔮 Roadmap
 
-Extracted lab values are served as FHIR R4 `Observation` resources, so another
-system can read them without knowing anything about CareAI:
-
-```
-GET /api/v1/fhir/Observation              -> a searchset Bundle
-GET /api/v1/fhir/Observation?code=2345-7  -> glucose only
-GET /api/v1/fhir/Observation/$validate    -> CareAI's own conformance report
-```
-
-Each resource carries its LOINC code, a UCUM-coded value, the reference range,
-a High/Low interpretation and the date. **4027 resources across all 40
-synthetic patients pass CareAI's conformance checks**, measured by
-`python eval/run_eval.py --stages fhir` and gated in CI -- the stage needs no
-API key and no database, so it blocks a pull request rather than running
-nightly.
-
-Three things that claim is careful about:
-
-* The mapping covers exactly the five analytes CareAI extracts (glucose,
-  haemoglobin, creatinine, systolic and diastolic BP). An unmapped metric is
-  **not** exported rather than exported under a guessed LOINC code.
-* The pass rate is CareAI's own validator agreeing with CareAI's own exporter,
-  which is agreement with one reading of R4 and not conformance to it. The
-  official HL7 `validator_cli` has not been run. See
-  [eval/EXPERIMENTS.md](eval/EXPERIMENTS.md).
-* No `Patient` resource is exported. The bundle references `Patient/<id>` and
-  carries no name, email, phone number or address.
+- [ ] Redis-backed rate limits and WebSocket fan-out across instances
+- [ ] HNSW index on pgvector, measured against the exact baseline
+- [ ] Real SMS/email delivery behind a provider (currently logging stubs)
+- [ ] Doctor dashboard — multi-patient view
+- [ ] Predictive trend modelling on longitudinal metrics
+- [ ] AWS deployment track (ECR + ECS Fargate, OIDC from GitHub Actions)
 
 ---
 
-## 🔮 Future Improvements
+<div align="center">
 
-* Redis (distributed real-time system)
-* pgvector (scalable vector DB)
-* Doctor dashboard (multi-patient)
-* Predictive health modeling
+**Built to demonstrate agentic AI, retrieval engineering, and production system design.**
 
----
+Every performance claim here is reproducible from [`eval/`](eval). Every failure described is one
+that actually happened.
 
----
+⭐ **[Star this repo](https://github.com/yuganter98/CareAI)** if it was useful · **[Try the live demo](https://careai-inky.vercel.app)**
 
-## 👨💻 Author
-
-Built to demonstrate **agentic AI, system design, and production-ready engineering**.
-
----
-
-⭐ If you found this interesting, consider giving it a star!
+</div>
