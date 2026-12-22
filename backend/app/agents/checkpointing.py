@@ -54,12 +54,35 @@ _saver: Optional[Any] = None
 _kind: str = "none"
 
 
+# asyncpg spells the TLS parameter `ssl`; libpq - and so psycopg - spells it
+# `sslmode`, and rejects `ssl` outright rather than ignoring it. The two share
+# the mode names (require, disable, prefer, allow, verify-ca, verify-full);
+# only asyncpg's booleans need a translation.
+_SSL_VALUE_ALIASES = {"true": "require", "1": "require",
+                      "false": "disable", "0": "disable"}
+
+
 def psycopg_url(database_url: str) -> str:
     """The app's SQLAlchemy URL as psycopg wants it.
 
     SQLAlchemy carries the driver in the scheme (`postgresql+asyncpg://`);
-    psycopg accepts a plain libpq URI. Anything else in the URL - host, port,
-    database, query parameters such as sslmode - is left alone.
+    psycopg accepts a plain libpq URI. Host, port, database and every other
+    query parameter are left alone.
+
+    The one parameter that cannot be left alone is `ssl`. The app's
+    `DATABASE_URL` is written for asyncpg, so a managed Postgres that requires
+    TLS appears as `?ssl=require` - and psycopg does not merely ignore that, it
+    refuses the whole connection with `invalid URI query parameter: "ssl"`.
+
+    That failure is quiet in the worst way. `init_checkpointer` catches it,
+    falls back to a MemorySaver and carries on, so the app serves traffic and
+    nothing looks broken - but graph runs are no longer durable, which is the
+    entire reason this module exists, and the pool spends its retry budget
+    before giving up, adding ten seconds to every cold start. It ran that way
+    in production until the startup logs were read line by line.
+
+    An explicit `sslmode` always wins: if the caller wrote one, `ssl` is
+    dropped rather than allowed to contradict it.
     """
     url = str(database_url)
     scheme, _, rest = url.partition("://")
@@ -68,7 +91,26 @@ def psycopg_url(database_url: str) -> str:
     scheme = scheme.split("+", 1)[0]
     if scheme == "postgres":
         scheme = "postgresql"
-    return f"{scheme}://{rest}" if rest else url
+    if not rest:
+        return url
+
+    head, sep, query = rest.partition("?")
+    if sep and "ssl" in query:
+        pairs = [p for p in query.split("&") if p]
+        has_sslmode = any(p.split("=", 1)[0] == "sslmode" for p in pairs)
+        kept = []
+        for pair in pairs:
+            key, _, value = pair.partition("=")
+            if key != "ssl":
+                kept.append(pair)
+                continue
+            if has_sslmode:
+                continue            # an explicit sslmode wins
+            kept.append(f"sslmode={_SSL_VALUE_ALIASES.get(value.lower(), value)}")
+        query = "&".join(kept)
+        rest = f"{head}?{query}" if query else head
+
+    return f"{scheme}://{rest}"
 
 
 async def init_checkpointer() -> Optional[Any]:

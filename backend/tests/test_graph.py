@@ -436,3 +436,63 @@ class TestCheckpointerSelection:
 
         assert psycopg_url("postgresql+asyncpg://u:a+b@h/db") == (
             "postgresql://u:a+b@h/db")
+
+    def test_asyncpgs_ssl_becomes_psycopgs_sslmode(self):
+        # The regression this class exists for. DATABASE_URL is written for
+        # asyncpg, which spells the parameter `ssl`; psycopg refuses the whole
+        # connection with `invalid URI query parameter: "ssl"` rather than
+        # ignoring it, and the checkpointer then silently degrades to memory.
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url("postgresql+asyncpg://u@h/db?ssl=require") == (
+            "postgresql://u@h/db?sslmode=require")
+
+    def test_asyncpgs_boolean_ssl_values_are_translated(self):
+        # libpq has no `true`/`false`; it would reject them as it rejects
+        # the key itself.
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url("postgresql+asyncpg://h/db?ssl=true") == (
+            "postgresql://h/db?sslmode=require")
+        assert psycopg_url("postgresql+asyncpg://h/db?ssl=false") == (
+            "postgresql://h/db?sslmode=disable")
+
+    def test_other_parameters_keep_their_place_around_ssl(self):
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url(
+            "postgresql+asyncpg://h/db?ssl=require&channel_binding=require"
+        ) == "postgresql://h/db?sslmode=require&channel_binding=require"
+        assert psycopg_url(
+            "postgresql+asyncpg://h/db?application_name=careai&ssl=verify-full"
+        ) == "postgresql://h/db?application_name=careai&sslmode=verify-full"
+
+    def test_an_explicit_sslmode_wins_over_ssl(self):
+        # Both spellings present is a contradiction; the libpq one is the one
+        # psycopg would have honoured, so `ssl` is dropped rather than kept
+        # and duplicated.
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url(
+            "postgresql+asyncpg://h/db?sslmode=verify-full&ssl=require"
+        ) == "postgresql://h/db?sslmode=verify-full"
+
+    def test_a_parameter_merely_starting_with_ssl_is_untouched(self):
+        # The substring check that selects this branch must not let
+        # sslrootcert or sslcert be rewritten.
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url(
+            "postgresql+asyncpg://h/db?sslrootcert=/etc/ca.pem"
+        ) == "postgresql://h/db?sslrootcert=/etc/ca.pem"
+
+    def test_the_real_production_url_shape_is_accepted(self):
+        # Exactly what Neon hands out, which is what was deployed.
+        from app.agents.checkpointing import psycopg_url
+
+        assert psycopg_url(
+            "postgresql+asyncpg://user:pw@ep-x.aws.neon.tech/careai_db"
+            "?ssl=require"
+        ) == (
+            "postgresql://user:pw@ep-x.aws.neon.tech/careai_db"
+            "?sslmode=require")
