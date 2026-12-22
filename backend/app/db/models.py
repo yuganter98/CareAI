@@ -84,6 +84,19 @@ class Report(Base):
     content_sha256 = Column(String(64), nullable=True, index=True)
     uploaded_at = Column(DateTime, default=datetime.utcnow)
 
+    # When the samples were collected, read off the document itself - not when
+    # the file reached us, which is what uploaded_at records.
+    #
+    # The two are the same only for a report uploaded the day it was issued.
+    # Upload a year of old reports in one sitting and every uploaded_at lands
+    # within the same minute, so a trend built on it is a flat line with the
+    # readings in whatever order they happened to be uploaded.
+    #
+    # Nullable, and it stays nullable: a report may not state a date, OCR may
+    # not recover it, and the extractor may not find it. Callers fall back to
+    # uploaded_at, which is the old behaviour and never worse than it.
+    report_date = Column(DateTime, nullable=True)
+
     __table_args__ = (
         UniqueConstraint("user_id", "content_sha256",
                          name="uq_reports_user_content"),
