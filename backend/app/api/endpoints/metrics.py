@@ -32,8 +32,12 @@ async def get_metrics_trends(
     
     for metric in all_metrics:
         if metric.metric_value is not None:
-            # Include time to prevent duplicate labels causing Recharts Tooltip bugs
-            date_str = metric.recorded_at.strftime("%b %d, %H:%M")
+            # "Dec 21, 2022", not "Dec 21, 08:57". recorded_at is now the date
+            # on the report, so the clock time is meaningless - it is midnight
+            # for every reading that carried a date. The year has to be here:
+            # without it two readings a year apart share a label, which is the
+            # ambiguity the time was there to avoid.
+            date_str = metric.recorded_at.strftime("%b %d, %Y")
             trends[metric.metric_name].append({
                 "date": date_str,
                 "value": metric.metric_value,
