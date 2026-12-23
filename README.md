@@ -16,7 +16,7 @@ reasons over them with a **multi-agent pipeline**, and answers questions about t
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-1.0-1C3C3C)
 ![Postgres](https://img.shields.io/badge/Postgres-pgvector-4169E1?logo=postgresql&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-647_passing-success?logo=pytest&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-674_passing-success?logo=pytest&logoColor=white)
 ![CI](https://img.shields.io/badge/CI-eval_gated-blue?logo=githubactions&logoColor=white)
 
 **[Try it live →](https://careai-inky.vercel.app)** · [How it works](#-how-it-works) · [Architecture](#-architecture) · [Engineering decisions](#-engineering-decisions-the-interesting-part) · [Run locally](#-running-locally)
@@ -223,7 +223,7 @@ claims the extracted data does not support.
 | **Frontend** | Next.js 16, React 19, TypeScript, Tailwind CSS, Recharts |
 | **Realtime** | WebSockets with cookie-authenticated handshake |
 | **Interop** | FHIR R4 export · MCP server (stdio) |
-| **Quality** | pytest (**647 passing**), GitHub Actions, a measured eval harness gating every PR |
+| **Quality** | pytest (**674 passing**), GitHub Actions, a measured eval harness gating every PR |
 | **Infra** | Docker, Render (API), Vercel (web), Neon (DB) |
 
 ---
@@ -465,7 +465,7 @@ The embedding model loads lazily on the first RAG call, so the API starts fast.
 ```bash
 cd backend
 pip install -r requirements-dev.txt
-python -m pytest -q           # 647 passed
+python -m pytest -q           # 674 passed
 ```
 
 Tests mock the database and the LLM, need no `.env`, and run in GitHub Actions on every push.
