@@ -33,12 +33,39 @@ reasons over them with a **multi-agent pipeline**, and answers questions about t
 | **API + OpenAPI docs** | [careai-api.onrender.com/docs](https://careai-api.onrender.com/docs) | Render |
 | **Database** | — | Neon (Postgres 17 + pgvector) |
 
-> **Trying it out:** register with any email, upload a lab report PDF, then hit **Process** to watch
-> the agents run live. Sample synthetic reports are in [`eval/data/reports/`](eval/data/reports) if you
-> don't have one handy.
+### Sign in to the demo — no registration
+
+| Email | Password |
+| --- | --- |
+| `demo@careai.app` | `CareAI-Demo-2026!` |
+
+The demo account is already loaded with **four years of one synthetic patient's lab reports**: a
+kidney function decline from 1.42 to 3.50 mg/dL creatinine, with haemoglobin falling and blood
+pressure climbing alongside it, and the risk assessment crossing from Medium to High partway
+through. That slope is the thing no single report shows — and the reason readings are dated by the
+document they came from rather than by upload time.
+
+It is seeded by [`backend/scripts/seed_demo_account.py`](backend/scripts/seed_demo_account.py),
+which drives the same public API and the same `/ai/process-report` agent graph the **Process**
+button does — so every report in the demo really was planned, analysed and risk-assessed by the
+agents, and a successful run doubles as a smoke test of the deployed stack.
+
+```bash
+python scripts/seed_demo_account.py --api https://careai-api.onrender.com          # fill in what's missing
+python scripts/seed_demo_account.py --api https://careai-api.onrender.com --reset  # rebuild from scratch
+```
+
+The demo account is writable by anyone who signs in, so `--reset` exists to put it back.
+
+> **Prefer to drive it yourself?** Register with any email, upload a lab report PDF, then hit
+> **Process** to watch the agents run live. Synthetic reports to use are in
+> [`eval/data/reports/`](eval/data/reports).
 >
 > The API runs on Render's free tier — the **first request after an idle period can take ~50 s** while
 > the container wakes. Everything after that is fast.
+>
+> Every patient, reading and date in this project is synthetic. No real patient data is used
+> anywhere, and the demo account's notifications are logged rather than sent.
 
 ---
 
